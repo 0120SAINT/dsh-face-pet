@@ -1,0 +1,28 @@
+{
+  "name": "dsh-face-pet",
+  "version": "2.0.0",
+  "description": "Hedwig — a Harry Potter-style magical pet for DeepSeek Harness: an avatar medallion in the top-left, a live snowy owl that wanders, hunts, naps and watches you, plus a session usage & balance card.",
+  "type": "module",
+  "license": "MIT",
+  "author": "0120SAINT",
+  "homepage": "https://github.com/0120SAINT/dsh-face-pet#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0120SAINT/dsh-face-pet.git"
+  },
+  "keywords": ["dsh-plugin", "deepseek-harness", "desktop-pet", "hedwig", "snowy-owl"],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "icon.svg", "README.md", "CHANGELOG.md", "LICENSE"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": false,
+      "inject": ["@deepseek-ai/dsh-client-ui-sidebar"]
+    }
+  }
+}
