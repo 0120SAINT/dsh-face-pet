@@ -1,17 +1,48 @@
 {
   "format": 1,
-  "title": { "en": "Hedwig · Magical Pet", "zh": "海德薇 · 魔法宠物" },
-  "description": { "en": "A Harry Potter-style magical pet for DeepSeek Harness: a top-left avatar medallion plus a live snowy owl that wanders, hunts and naps on the UI.", "zh": "DeepSeek Harness 的魔法宠物：左上角纹章头像，加一只在界面上溜达、抓光点、打盹的雪鸮海德薇。" },
+  "title": {
+    "en": "Hedwig · Magical Pet",
+    "zh": "海德薇 · 魔法宠物"
+  },
+  "description": {
+    "en": "A Harry Potter-style magical pet for DeepSeek Harness: a top-left avatar medallion plus a live snowy owl that wanders, hunts and naps on the UI.",
+    "zh": "DeepSeek Harness 的魔法宠物：左上角纹章头像，加一只在界面上溜达、抓光点、打盹的雪鸮海德薇。"
+  },
   "plugins": [
     {
       "name": "dsh-face-pet",
-      "title": { "en": "Hedwig — Magical Pet", "zh": "海德薇 · 魔法宠物" },
-      "description": { "en": "Top-left avatar medallion + a live snowy owl on the UI with autonomous behaviours (watch / preen / stroll / lookout / hunt / nap), 9 mood expressions driven by session tokens, and a usage & balance card.", "zh": "左上角魔法纹章头像 + 界面上的雪鸮电子宠物：歪头张望/理毛/溜达/飞上去看你/抓光点/打盹；9 种表情随会话 token 与上下文切换；点开显示余额与会话用量。" },
+      "title": {
+        "en": "Hedwig — Magical Pet",
+        "zh": "海德薇 · 魔法宠物"
+      },
+      "description": {
+        "en": "Top-left avatar medallion + a live snowy owl on the UI with autonomous behaviours (watch / preen / stroll / lookout / hunt / nap), 9 mood expressions driven by session tokens, and a usage & balance card.",
+        "zh": "左上角魔法纹章头像 + 界面上的雪鸮电子宠物：歪头张望/理毛/溜达/飞上去看你/抓光点/打盹；9 种表情随会话 token 与上下文切换；点开显示余额与会话用量。"
+      },
       "author": "0120SAINT",
       "homepage": "https://github.com/0120SAINT/dsh-face-pet#readme",
-      "repository": { "url": "https://github.com/0120SAINT/dsh-face-pet" },
+      "repository": {
+        "url": "https://github.com/0120SAINT/dsh-face-pet"
+      },
       "versions": [
-        { "version": "2.0.0", "publishTimestamp": 1797983286, "source": { "type": "git", "url": "https://github.com/0120SAINT/dsh-face-pet", "commit": "0458f2839689d00ee923d37f791cab704fc0d565" } }
+        {
+          "version": "2.1.0",
+          "publishTimestamp": 1798033715,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/0120SAINT/dsh-face-pet",
+            "commit": "18deea311620494927bc0673111cc6247d102b87"
+          }
+        },
+        {
+          "version": "2.0.0",
+          "publishTimestamp": 1797983286,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/0120SAINT/dsh-face-pet",
+            "commit": "0458f2839689d00ee923d37f791cab704fc0d565"
+          }
+        }
       ]
     }
   ]
