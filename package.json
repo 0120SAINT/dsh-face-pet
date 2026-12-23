@@ -1,7 +1,7 @@
 {
   "name": "dsh-face-pet",
-  "version": "2.1.0",
-  "description": "Hedwig — a Harry Potter-style magical pet for DeepSeek Harness: an avatar medallion in the top-left, a live snowy owl that wanders, hunts, naps and watches you, plus a session usage & balance card.",
+  "version": "2.2.0",
+  "description": "Hedwig — a Harry Potter-style magical pet for DeepSeek Harness: an avatar medallion in the top-left, a live snowy owl that wanders, hunts and naps on the UI, plus a session usage, balance & local cost-estimate card.",
   "type": "module",
   "license": "MIT",
   "author": "0120SAINT",

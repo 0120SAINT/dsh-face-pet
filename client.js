@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/face-pet',
+  id: 'dsh-face-pet',
   factory(require) {
     const React = require('react');
     let ReactDOM = null;
@@ -11,6 +11,12 @@ window.__ModuleLoader__.load({
     const AVATAR_SIZE = 30;
     const PET_W = 92;
     const PET_H = 100;
+    const CARD_W = 340;
+    const CARD_EST_H = 250;
+    const CLICK_GAP_MS = 450;          // 相邻两击间隔 ≤ 450ms 属于同一连击序列
+    const CLICK_ACTION_LOCK_MS = 650;  // 双击赶走 / 三连点回家刚触发后的离场瞬间，后续点击不再排队
+    const HOME_EPS = 24;               // 距右下角 base ≤24px 视为「已经在 base」
+    const SCAN_TTL_MS = 800;           // 空白扫描缓存有效期（窗口尺寸变化时立即失效）
 
     // ---------------- expressions ----------------
     const BASE = {
@@ -51,6 +57,231 @@ window.__ModuleLoader__.load({
       const m = Math.floor(s / 60);
       const ss = s % 60;
       return ss ? (m + ' 分 ' + ss + ' 秒') : (m + ' 分');
+    }
+
+    // ---------------- cost estimation (ported from dsh-cost-meter, MIT) ----------------
+    // 官方 CNY 价目（元 / 1M tokens，2026-12-23 核对）：只做本地估算，不是账单。
+    // Flash：空闲 cacheHit 0.02 / cacheMiss 1 / output 4；Pro：0.15 / 4.5 / 13.5；高峰 ×2。
+    // 历史会话不回溯旧价（Flash 2026-09-10 之前的旧价不另设）；cacheWrite 按 cacheHit 价计。
+    const PRICE_TABLE_CNY = {
+      flash: { tier: 'flash', cacheHit: 0.02, cacheMiss: 1, output: 4 },
+      pro: { tier: 'pro', cacheHit: 0.15, cacheMiss: 4.5, output: 13.5 },
+    };
+    const PRICED_MODELS = {
+      'deepseek-flash': 'flash',
+      'deepseek-v4.1-flash': 'flash',
+      'deepseek-v4-flash': 'flash',
+      'deepseek-v4-flash-vision-exp': 'flash',
+      'deepseek-v4-pro': 'pro',
+    };
+    const PRICED_PROVIDER = 'deepseek-official';
+    const PEAK_EFFECTIVE_AT = Date.parse('2026-08-01T00:00:00Z');
+    const WEEKEND_OFFPEAK_EFFECTIVE_AT = Date.parse('2026-08-22T16:00:00Z');
+    // 北京时间工作日 09:00–12:00、14:00–18:00；周六日与法定节假日常闲。
+    const PEAK_WINDOWS_BJ = [{ start: 9, end: 12 }, { start: 14, end: 18 }];
+    const PEAK_HOLIDAYS = [
+      '2026-09-25', '2026-09-26', '2026-09-27',
+      '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04',
+      '2026-10-05', '2026-10-06', '2026-10-07',
+    ];
+    const PEAK_MULTIPLIER = 2;
+    const BEIJING_OFFSET_MS = 8 * 3600000;
+    const DAY_MS = 86400000;
+    const MINUTE_MS = 60000;
+
+    function modelInfo(model) {
+      // 接受 'deepseek-flash' 或 { provider, model }；纯字符串按 DeepSeek 官方渠道处理。
+      if (!model) return null;
+      if (typeof model === 'string') return { provider: PRICED_PROVIDER, model: model };
+      if (typeof model === 'object') {
+        const ms = model.modelSelection || model;
+        const name = ms.model || ms.id || null;
+        if (!name) return null;
+        const provider = ms.provider || PRICED_PROVIDER;
+        if (provider !== PRICED_PROVIDER) return null;
+        return { provider: provider, model: name };
+      }
+      return null;
+    }
+
+    // 模型 → 当前基础（空闲）单价；未知模型 / 非 deepseek-official → null。
+    function priceForModel(model) {
+      const info = modelInfo(model);
+      if (!info || info.provider !== PRICED_PROVIDER) return null;
+      const tier = PRICED_MODELS[info.model];
+      if (!tier) return null;
+      const p = PRICE_TABLE_CNY[tier];
+      return { tier: p.tier, cacheHit: p.cacheHit, cacheMiss: p.cacheMiss, output: p.output };
+    }
+
+    function beijingParts(atMs) {
+      const ms = Number(atMs);
+      const day = Math.floor((ms + BEIJING_OFFSET_MS) / DAY_MS);
+      const weekday = ((day + 4) % 7 + 7) % 7; // 0=周日 … 6=周六（1970-01-01 是周四）
+      const shifted = new Date(ms + BEIJING_OFFSET_MS);
+      return {
+        day: day,
+        weekday: weekday,
+        key: new Date(day * DAY_MS).toISOString().slice(0, 10),
+        hour: shifted.getUTCHours(),
+        minute: shifted.getUTCMinutes(),
+      };
+    }
+
+    function isPeakAt(atMs) {
+      const ms = Number(atMs);
+      if (!isFinite(ms) || ms < PEAK_EFFECTIVE_AT) return false;
+      const bp = beijingParts(ms);
+      // 周末 / 法定节假日常闲（2026-08-22T16:00Z 起生效；此前周末仍按旧峰谷规则）。
+      if (ms >= WEEKEND_OFFPEAK_EFFECTIVE_AT) {
+        if (bp.weekday === 0 || bp.weekday === 6) return false;
+        if (PEAK_HOLIDAYS.indexOf(bp.key) >= 0) return false;
+      }
+      for (let i = 0; i < PEAK_WINDOWS_BJ.length; i++) {
+        if (bp.hour >= PEAK_WINDOWS_BJ[i].start && bp.hour < PEAK_WINDOWS_BJ[i].end) return true;
+      }
+      return false;
+    }
+
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
+
+    // 把某个时刻格式化为北京时间；与参照时刻同一天只写 HH:MM，跨天写「M月D日 HH:MM」。
+    function beijingClockLabel(atMs, refMs) {
+      const bp = beijingParts(atMs);
+      const rp = beijingParts(refMs);
+      const hm = pad2(bp.hour) + ':' + pad2(bp.minute);
+      if (bp.day === rp.day) return hm;
+      const d = new Date(bp.day * DAY_MS);
+      return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日 ' + hm;
+    }
+
+    let phaseMemoKey = NaN;
+    let phaseMemoVal = null;
+    // 当前峰谷状态 + 下一次切换时刻（北京时间整点/零点；最长向前扫 15 天覆盖长假）。
+    function peakPhaseAt(atMs) {
+      const ms = Number(atMs);
+      const key = Math.floor(ms / MINUTE_MS);
+      if (key === phaseMemoKey && phaseMemoVal) return phaseMemoVal;
+      const cur = isPeakAt(ms);
+      let next = NaN;
+      const limit = ms + 15 * DAY_MS;
+      for (let t = key * MINUTE_MS + MINUTE_MS; t <= limit; t += MINUTE_MS) {
+        if (isPeakAt(t) !== cur) { next = t; break; }
+      }
+      if (!isFinite(next)) next = ms + MINUTE_MS;
+      phaseMemoKey = key;
+      phaseMemoVal = {
+        peak: cur,
+        nextChangeAt: next,
+        nextPeak: !cur,
+        nextLabel: beijingClockLabel(next, ms),
+      };
+      return phaseMemoVal;
+    }
+
+    function normToken(v) {
+      const n = Number(v);
+      return isFinite(n) && n > 0 ? n : 0;
+    }
+
+    function normalizeTokens(tokens) {
+      const t = tokens || {};
+      return {
+        uncachedInputTokens: normToken(t.uncachedInputTokens !== undefined ? t.uncachedInputTokens : t.uncachedInput),
+        cacheReadTokens: normToken(t.cacheReadTokens !== undefined ? t.cacheReadTokens : t.cacheRead),
+        cacheWriteTokens: normToken(t.cacheWriteTokens !== undefined ? t.cacheWriteTokens : t.cacheWrite),
+        outputTokens: normToken(t.outputTokens !== undefined ? t.outputTokens : t.output),
+      };
+    }
+
+    function tokenTotal(tokens) {
+      const t = normalizeTokens(tokens);
+      return t.uncachedInputTokens + t.cacheReadTokens + t.cacheWriteTokens + t.outputTokens;
+    }
+
+    // cost = uncachedInput/1e6*cacheMiss + (cacheRead+cacheWrite)/1e6*cacheHit + output/1e6*output；高峰 ×2。
+    // 返回 { cost, cacheSaved, hitRate, peak, ... }；模型不可计价 → null。
+    function estimateCost(tokens, model, atMs) {
+      const price = priceForModel(model);
+      if (!price) return null;
+      const t = normalizeTokens(tokens);
+      const peak = isPeakAt(atMs === undefined ? Date.now() : atMs);
+      const mult = peak ? PEAK_MULTIPLIER : 1;
+      const uncachedInputCost = t.uncachedInputTokens / 1e6 * price.cacheMiss * mult;
+      const cacheReadCost = t.cacheReadTokens / 1e6 * price.cacheHit * mult;
+      const cacheWriteCost = t.cacheWriteTokens / 1e6 * price.cacheHit * mult;
+      const outputCost = t.outputTokens / 1e6 * price.output * mult;
+      const cost = uncachedInputCost + cacheReadCost + cacheWriteCost + outputCost;
+      // 缓存省下：仅统计缓存读取（cacheWrite 按 cacheHit 计费，不另算省下）。
+      const cacheSaved = t.cacheReadTokens / 1e6 * (price.cacheMiss - price.cacheHit) * mult;
+      const inputTotal = t.uncachedInputTokens + t.cacheReadTokens + t.cacheWriteTokens;
+      // 命中率口径（与 dsh-cost-meter 一致）：cacheRead / (uncachedInput + cacheRead + cacheWrite)。
+      const hitRate = inputTotal > 0 ? t.cacheReadTokens / inputTotal : null;
+      return {
+        cost: cost,
+        cacheSaved: cacheSaved,
+        hitRate: hitRate,
+        peak: peak,
+        multiplier: mult,
+        tier: price.tier,
+        totalTokens: t.uncachedInputTokens + t.cacheReadTokens + t.cacheWriteTokens + t.outputTokens,
+        uncachedInputCost: uncachedInputCost,
+        cacheReadCost: cacheReadCost,
+        cacheWriteCost: cacheWriteCost,
+        outputCost: outputCost,
+        buckets: t,
+      };
+    }
+
+    function fmtCny(v) {
+      const n = Number(v);
+      return '¥' + (isFinite(n) ? n : 0).toFixed(2);
+    }
+
+    // 把信息卡要显示的花费摘要一次算好（纯函数；测试可传固定 atMs）。
+    function summarizeCost(snap, atMs) {
+      const now = atMs === undefined ? Date.now() : atMs;
+      const s = (snap && snap.data) || { ok: false };
+      const agg = (snap && snap.agg) || null;
+      const phase = peakPhaseAt(now);
+      const phaseText = phase.peak
+        ? ('当前高峰价（' + phase.nextLabel + ' 后空闲）')
+        : ('当前空闲价（' + phase.nextLabel + ' 高峰）');
+      const est = s.ok ? estimateCost(s.tokens || {}, { provider: s.provider, model: s.model }, now) : null;
+      let costLine;
+      if (!s.ok) costLine = '估算花费：未读到会话数据';
+      else if (!est) costLine = '估算花费：未计价（非 DeepSeek 官方模型或模型未知）';
+      else costLine = '估算花费 ≈ ' + fmtCny(est.cost) + ' · ' + phaseText;
+      let cacheLine = null;
+      if (est) {
+        cacheLine = est.hitRate === null
+          ? '缓存命中 — · 省下 ≈ ¥0.00'
+          : '缓存命中 ' + (est.hitRate * 100).toFixed(1) + '% · 省下 ≈ ' + fmtCny(est.cacheSaved);
+      }
+      const rawCost = agg && isFinite(Number(agg.cost)) ? Number(agg.cost) : 0;
+      const unpriced = agg ? Math.max(0, Math.round(Number(agg.unpriced) || 0)) : 0;
+      const totalCost = rawCost > 0 ? rawCost : 0;
+      const totalLine = '本机累计 ≈ ' + fmtCny(totalCost) + (unpriced > 0 ? '（' + unpriced + ' 个会话未计价）' : '');
+      return {
+        at: now,
+        priced: !!est,
+        model: s.model || null,
+        provider: s.provider || null,
+        tier: est ? est.tier : null,
+        sessionCost: est ? est.cost : null,
+        cacheHitRate: est ? est.hitRate : null,
+        cacheSaved: est ? est.cacheSaved : null,
+        totalCost: totalCost,
+        totalPriced: agg ? Math.max(0, Math.round(Number(agg.priced) || 0)) : 0,
+        totalUnpriced: unpriced,
+        peak: phase.peak,
+        nextChangeAt: phase.nextChangeAt,
+        nextLabel: phase.nextLabel,
+        phaseText: phaseText,
+        costLine: costLine,
+        cacheLine: cacheLine,
+        totalLine: totalLine,
+      };
     }
 
     // ---------------- Hedwig face, drawn in head-local coordinates ----------------
@@ -373,7 +604,9 @@ window.__ModuleLoader__.load({
           g.beginPath(); g.arc(102 + i * 4 * dir, 80 + i * 9 + Math.sin(t * 8 + i) * 3, 1.8 - i * 0.3, 0, Math.PI * 2); g.fill();
         }
 
-        if (landing > 0.2) drawBranch(g, Math.min(1, (landing - 0.2) / 0.4), 0, 0.78 + 0.22 * Math.min(1, landing));
+        // 树枝先长出来（u≥0.68 渐显，u≈0.84 完全出现），金爪随后再探出抓握（u≥0.80 卷趾）。
+        const branchA = u > 0.68 ? Math.min(1, (u - 0.68) / 0.16) : 0;
+        if (branchA > 0.01) drawBranch(g, branchA, 0, 0.78 + 0.22 * branchA);
 
         g.save();
         const lean = dir * 0.34 * (1 - landing) + Math.sin(phase) * 0.045 - landing * dir * 0.10;
@@ -448,7 +681,7 @@ window.__ModuleLoader__.load({
           g.strokeStyle = '#d9a33a'; g.lineWidth = 2; g.lineCap = 'round';
           g.beginPath(); g.moveTo(58, 94); g.lineTo(62, 98); g.moveTo(64, 94); g.lineTo(68, 98); g.stroke();
         }
-        if (landing > 0.5) drawToes(g, Math.min(1, (landing - 0.5) / 0.34));
+        if (u > 0.80) drawToes(g, Math.min(1, (u - 0.80) / 0.14));
 
         g.restore();
         return;
@@ -537,24 +770,36 @@ window.__ModuleLoader__.load({
       }
     }
     // ---------------- session data ----------------
+    function readModelSelection(ms) {
+      if (!ms) return { provider: null, model: null };
+      const lu = ms.lastUsed || ms;
+      return {
+        provider: (lu && lu.provider) || null,
+        model: (lu && (lu.model || lu.id)) || null,
+      };
+    }
+
     function readSession(view) {
       if (!view) return { ok: false };
       const row = view.row || {};
       const pv = view.pv || {};
-      const u = pv.tokenUsage || {};
-      const total = (u.uncachedInputTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0) + (u.outputTokens || 0);
+      const tokens = normalizeTokens(pv.tokenUsage || {});
+      const total = tokens.uncachedInputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens + tokens.outputTokens;
       const st = pv.sessionStats || {};
       const cp = pv.contextPressure || {};
       const ratio = (cp.contextWindow && cp.projectedTokens) ? (cp.projectedTokens / cp.contextWindow) : 0;
+      const mi = readModelSelection(pv.modelSelection);
       return {
         ok: true,
         total,
+        tokens,
         turns: st.turns || 0,
         steps: st.steps || 0,
         llmMs: st.llmMs || 0,
-        toolMs: st.toolMs || 0,
         ratio,
         running: !!row.running,
+        provider: mi.provider,
+        model: mi.model,
       };
     }
 
@@ -573,34 +818,53 @@ window.__ModuleLoader__.load({
       if (!sid) return null;
       const row = byId[sid] || {};
       const snap = sessions.projectionsBySession && sessions.projectionsBySession[sid];
-      const pv = (snap && snap.values) || row.projectionValues || {};
+      // 以 projection 快照为主、row.projectionValues 兜底（字段级合并，避免一处缺字段读不到模型/用量）。
+      const pv = Object.assign({}, row.projectionValues || {}, (snap && snap.values) || {});
       return { sid, row, pv };
     }
 
-    function aggregateSessions(sessions) {
-      if (!sessions || !sessions.byId) return { sessions: 0, tokens: 0 };
+    // 本机累计：逐会话按各自模型计价后求和；不可计价（非 deepseek-official / 模型未知）的会话跳过并计数。
+    function aggregateSessions(sessions, atMs) {
+      const now = atMs === undefined ? Date.now() : atMs;
+      if (!sessions || !sessions.byId) return { sessions: 0, tokens: 0, cost: 0, priced: 0, unpriced: 0, at: now };
       const byId = sessions.byId;
       const pbs = sessions.projectionsBySession || {};
       let tokens = 0;
       let count = 0;
+      let cost = 0;
+      let priced = 0;
+      let unpriced = 0;
       const ids = Object.keys(byId);
       for (const id of ids) {
         count += 1;
+        const row = byId[id] || {};
+        const pv = row.projectionValues || {};
         const vals = (pbs[id] && pbs[id].values) || {};
-        const u = vals.tokenUsage || (byId[id] && byId[id].projectionValues && byId[id].projectionValues.tokenUsage) || null;
-        if (u) tokens += (u.uncachedInputTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0) + (u.outputTokens || 0);
+        const u = vals.tokenUsage || pv.tokenUsage || null;
+        const tk = normalizeTokens(u);
+        tokens += tk.uncachedInputTokens + tk.cacheReadTokens + tk.cacheWriteTokens + tk.outputTokens;
+        const mi = readModelSelection(vals.modelSelection || pv.modelSelection || null);
+        const est = mi.model ? estimateCost(tk, { provider: mi.provider, model: mi.model }, now) : null;
+        if (est) { cost += est.cost; priced += 1; } else { unpriced += 1; }
       }
-      return { sessions: count, tokens: tokens };
+      return { sessions: count, tokens: tokens, cost: cost, priced: priced, unpriced: unpriced, at: now };
     }
 
-    function buildLines(s, moodKey) {
+    function buildLines(s, moodKey, agg, atMs) {
       const e = EMO[moodKey] || EMO.neutral;
       if (!s || !s.ok) return [e.name + ' · ' + e.hint, '未读到会话数据（加载中或未选中会话）'];
-      return [
+      const lines = [
         e.name + ' · ' + e.hint,
         '本会话 ' + fmtTokens(s.total) + ' tokens · ' + s.turns + ' 轮 · ' + s.steps + ' 步',
         'LLM ' + fmtDur(s.llmMs) + ' · 上下文 ' + Math.round((s.ratio || 0) * 100) + '%' + (s.running ? ' · 运行中' : ''),
       ];
+      const est = estimateCost(s.tokens || {}, { provider: s.provider, model: s.model }, atMs === undefined ? Date.now() : atMs);
+      if (est) lines.push('花费 ≈ ' + fmtCny(est.cost) + '（估算）');
+      else if ((s.total || 0) > 0) lines.push('花费 ≈ 未计价（仅 DeepSeek 官方模型可估算）');
+      if (agg && isFinite(Number(agg.cost)) && (agg.priced || 0) > 0) {
+        lines.push('本机累计 ≈ ' + fmtCny(agg.cost) + '（估算）' + ((agg.unpriced || 0) > 0 ? ' · ' + agg.unpriced + ' 个会话未计价' : ''));
+      }
+      return lines;
     }
 
     // ---------------- shared mood hook ----------------
@@ -667,10 +931,13 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------- canvas animation loop ----------------
-    function useCanvasLoop(canvasRef, size, drawFn) {
+    // active=false（宠物隐藏）时停掉 rAF 与 pointermove 监听，避免隐藏后空转。
+    function useCanvasLoop(canvasRef, size, drawFn, active) {
       const drawRef = useRef(drawFn);
       drawRef.current = drawFn;
+      const activeFlag = active !== false;
       useEffect(function () {
+        if (!activeFlag) return undefined;
         let raf = 0;
         let last = performance.now();
         let blinkStart = -10;
@@ -703,7 +970,7 @@ window.__ModuleLoader__.load({
         }
         raf = requestAnimationFrame(frame);
         return function () { cancelAnimationFrame(raf); window.removeEventListener('pointermove', onMove); };
-      }, [size]);
+      }, [size, activeFlag]);
     }
 
     // ---------------- Avatar (top-left medallion, brand mark slot) ----------------
@@ -740,12 +1007,18 @@ window.__ModuleLoader__.load({
           const el = canvasRef.current;
           if (el) {
             const r = el.getBoundingClientRect();
-            setTip({ x: Math.round(r.right + 10), y: Math.round(r.top + r.height / 2), lines: buildLines((latestRef.current || {}).data, moodRef.current) });
+            const snap = latestRef.current || {};
+            setTip({ x: Math.round(r.right + 10), y: Math.round(r.top + r.height / 2), lines: buildLines(snap.data, moodRef.current, snap.agg, Date.now()) });
           }
         } else if (tip && Date.now() >= histRef.current.pokedUntil) {
           setTip(null);
         }
       }, [hover]);
+
+      // 卸载时清掉头像气泡定时器（HMR 重载也不残留）。
+      useEffect(function () {
+        return function () { clearTimeout(tipTimer.current); };
+      }, []);
 
       useEffect(function () {
         try {
@@ -776,10 +1049,20 @@ window.__ModuleLoader__.load({
         const el = canvasRef.current;
         if (el) {
           const r = el.getBoundingClientRect();
-          setTip({ x: Math.round(r.right + 10), y: Math.round(r.top + r.height / 2), lines: buildLines((latestRef.current || {}).data, 'happy') });
+          const snap = latestRef.current || {};
+          setTip({ x: Math.round(r.right + 10), y: Math.round(r.top + r.height / 2), lines: buildLines(snap.data, 'happy', snap.agg, Date.now()) });
           clearTimeout(tipTimer.current);
           tipTimer.current = setTimeout(function () { setTip(null); }, 4000);
         }
+      }
+
+      function onAvatarKeyDown(ev) {
+        if (!ev) return;
+        const k = ev.key;
+        if (k !== 'Enter' && k !== ' ' && k !== 'Spacebar' && k !== 'Space') return;
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        handleAvatarClick();
       }
 
       // Capture-phase click handling: the avatar sits inside the sidebar brand
@@ -802,6 +1085,7 @@ window.__ModuleLoader__.load({
       }, []);
 
       const bubble = tip ? h('div', {
+        'data-face-pet-bubble': '1',
         style: {
           position: 'fixed', left: tip.x + 'px', top: tip.y + 'px', transform: 'translateY(-50%)',
           zIndex: 99999, pointerEvents: 'none', maxWidth: '360px',
@@ -819,9 +1103,13 @@ window.__ModuleLoader__.load({
         h('span', {
           ref: wrapRef,
           'data-face-pet': '1',
-          title: '海德薇：点一下逗逗它 · 连点三下叫它出来',
+          role: 'button',
+          tabIndex: 0,
+          'aria-label': '海德薇头像：点一下逗逗它；连点三下（或按回车/空格）把它叫回右下角，隐藏时则把它召唤出来',
+          title: '海德薇：点一下逗逗它 · 连点三下左上角头像：把它叫回右下角（隐藏时则把它召唤出来）',
           onMouseEnter: function () { setHover(true); },
           onMouseLeave: function () { setHover(false); },
+          onKeyDown: onAvatarKeyDown,
           style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: AVATAR_SIZE + 'px', height: AVATAR_SIZE + 'px', cursor: 'pointer', position: 'relative', zIndex: 2, margin: '-3px 0' },
         }, h('canvas', {
           ref: canvasRef,
@@ -836,11 +1124,14 @@ window.__ModuleLoader__.load({
     const FLIGHT_MS = 3400;
     const FLIGHT_BEATS = 8;
 
+    // 合成拍翅音效；返回一个「提前停止并关闭 AudioContext」的 disposer（飞行取消 / 卸载时调用）。
     function playWingbeats(durationMs, beats) {
+      let ac = null;
+      let closeTimer = 0;
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        const ac = new AC();
+        if (!AC) return null;
+        ac = new AC();
         if (ac.state === 'suspended') { try { ac.resume(); } catch (e) { /* ignore */ } }
         const sr = ac.sampleRate;
         const buf = ac.createBuffer(1, Math.floor(sr * 0.30), sr);
@@ -873,8 +1164,92 @@ window.__ModuleLoader__.load({
         tg.gain.exponentialRampToValueAtTime(0.10, landAt + 0.015);
         tg.gain.exponentialRampToValueAtTime(0.0001, landAt + 0.16);
         thud.connect(tg); tg.connect(ac.destination); thud.start(landAt); thud.stop(landAt + 0.2);
-        setTimeout(function () { try { ac.close(); } catch (e) { /* ignore */ } }, durationMs + 900);
-      } catch (e) { /* ignore */ }
+        const ctxRef = ac;
+        closeTimer = setTimeout(function () {
+          closeTimer = 0;
+          try { ctxRef.close(); } catch (e) { /* ignore */ }
+        }, durationMs + 900);
+        return function stopWingAudio() {
+          if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
+          try { ctxRef.close(); } catch (e) { /* ignore */ }
+        };
+      } catch (e) {
+        if (ac) { try { ac.close(); } catch (e2) { /* ignore */ } }
+        return null;
+      }
+    }
+
+    // ---------------- click state machine (single / double / triple) ----------------
+    // 规则：相邻两击间隔 ≤450ms 属于同一连击序列；第 3 击立即「回家」；2 击后 450ms 内
+    // 没有第 3 击 → 双击；1 击后 450ms 内没有第 2 击 → 单击。触发双击/三连点后
+    // 650ms 内的后续点击视为离场瞬间，不再排队（真正飞行期间由组件的 canClick 忽略）。
+    // 状态机不碰 DOM/React：时间、定时器、回调均可注入，便于假时钟单测。
+    function createClickMachine(hooks) {
+      hooks = hooks || {};
+      const gap = hooks.gapMs === undefined ? CLICK_GAP_MS : hooks.gapMs;
+      const lockMs = hooks.lockMs === undefined ? CLICK_ACTION_LOCK_MS : hooks.lockMs;
+      const now = hooks.now || function () {
+        return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      };
+      const setTimer = hooks.setTimer || function (fn, ms) { return setTimeout(fn, ms); };
+      const clearTimer = hooks.clearTimer || function (id) { clearTimeout(id); };
+      const canClick = hooks.canClick || null;
+      let count = 0;
+      let last = 0;
+      let timer = 0;
+      let lockedUntil = 0;
+
+      function emit(kind, at) {
+        if (kind === 'double' || kind === 'triple') lockedUntil = at + lockMs;
+        const fn = kind === 'single' ? hooks.onSingle : (kind === 'double' ? hooks.onDouble : hooks.onTriple);
+        if (typeof fn === 'function') { try { fn(at); } catch (e) { /* 回调异常不能卡死状态机 */ } }
+      }
+
+      function click(at) {
+        const t = at === undefined ? now() : at;
+        if (t < lockedUntil) return false;
+        if (canClick && !canClick(t)) return false;
+        if (timer) { clearTimer(timer); timer = 0; }
+        if (count > 0 && (t - last) <= gap) count += 1;
+        else count = 1;
+        const first = count === 1;
+        last = t;
+        if (count >= 3) {
+          count = 0;
+          emit('triple', t);
+          return true;
+        }
+        if (first && typeof hooks.onFirst === 'function') {
+          try { hooks.onFirst(t); } catch (e) { /* 首击回调异常忽略 */ }
+        }
+        const settle = function () {
+          timer = 0;
+          if (count === 0) return;
+          const due = now();
+          const remain = gap - (due - last);
+          // 极少数时钟粒度导致定时器略早触发：顺延剩余窗口，保证「等满 450ms 才确认」。
+          if (remain > 0.5) { timer = setTimer(settle, remain); return; }
+          const done = count;
+          count = 0;
+          if (done >= 3) emit('triple', due);
+          else if (done === 2) emit('double', due);
+          else emit('single', due);
+        };
+        timer = setTimer(settle, gap);
+        return true;
+      }
+
+      function reset() {
+        if (timer) { clearTimer(timer); timer = 0; }
+        count = 0;
+        last = 0;
+      }
+
+      function isPending() { return !!timer && count > 0; }
+
+      function getState() { return { count: count, last: last, pending: !!timer && count > 0, lockedUntil: lockedUntil }; }
+
+      return { click: click, reset: reset, isPending: isPending, getState: getState };
     }
 
     // ---------------- Floating Hedwig entity (shell.overlay) ----------------
@@ -897,25 +1272,62 @@ window.__ModuleLoader__.load({
       return { x: 16, y: 50 };
     }
 
+    // 多币种钱包：按币种分组求和（不再把 USD 加到 CNY 上再错标成最后一种币种）。
     function walletText(wallets, bonus) {
-      const sum = function (list) {
-        let total = 0;
-        let currency = 'CNY';
+      function group(list) {
+        const order = [];
+        const sums = {};
         for (const w of list || []) {
           const v = parseFloat(w && w.balance);
-          if (!isNaN(v)) { total += v; if (w.currency) currency = w.currency; }
+          if (!isFinite(v)) continue;
+          const c = String((w && w.currency) || 'CNY').toUpperCase();
+          if (!Object.prototype.hasOwnProperty.call(sums, c)) { sums[c] = 0; order.push(c); }
+          sums[c] += v;
         }
-        return { total: total, currency: currency };
-      };
-      const a = sum(wallets);
-      const b = sum(bonus);
-      const sym = function (c) { return c === 'USD' ? '$' : '¥'; };
-      let out = '充值余额 ' + sym(a.currency) + a.total.toFixed(2);
-      if (b.total > 0) out += ' · 赠金 ' + sym(b.currency) + b.total.toFixed(2);
-      return out;
+        return order.map(function (c) { return { currency: c, total: sums[c] }; });
+      }
+      function sym(c) { return c === 'USD' ? '$' : (c === 'CNY' ? '¥' : c + ' '); }
+      function fmt(items) {
+        return items.map(function (it) { return sym(it.currency) + it.total.toFixed(2); }).join(' + ');
+      }
+      const positive = function (it) { return it.total > 0.0000001; };
+      const a = group(wallets).filter(positive);
+      const b = group(bonus).filter(positive);
+      const parts = [];
+      if (a.length) parts.push('充值 ' + fmt(a));
+      if (b.length) parts.push('赠金 ' + fmt(b));
+      return parts.length ? parts.join(' · ') : '暂无余额';
     }
 
     function clampNum(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    // 信息卡定位（纯函数）：优先放在宠物上方（用 bottom 锚定，卡片再高也向上生长、不会出屏），
+    // 上方空间不足则放到下方并用 maxHeight 限制；水平方向居中于宠物并夹在视口内，窄窗口自动收窄。
+    function cardLayout(pos, W, H, estH) {
+      const vw = W || 1200;
+      const vh = H || 800;
+      const cw = Math.min(CARD_W, Math.max(80, vw - 24));
+      const maxLeft = Math.max(0, vw - cw);
+      const margin = Math.min(12, maxLeft);
+      const desired = pos.x + PET_W / 2 - cw / 2;
+      const left = Math.max(0, Math.min(maxLeft, Math.max(margin, Math.min(desired, maxLeft - margin))));
+      const spaceAbove = Math.max(0, pos.y - 10);
+      const spaceBelow = Math.max(0, vh - (pos.y + PET_H) - 10);
+      const need = estH || CARD_EST_H;
+      const above = spaceAbove >= need || spaceAbove >= spaceBelow;
+      if (above) {
+        return {
+          left: left, width: cw, above: true,
+          bottom: Math.max(8, vh - pos.y + 10), top: null,
+          maxHeight: Math.max(80, Math.min(spaceAbove, vh - 16)),
+        };
+      }
+      return {
+        left: left, width: cw, above: false,
+        bottom: null, top: Math.max(8, Math.min(pos.y + PET_H + 10, vh - 80)),
+        maxHeight: Math.max(80, Math.min(spaceBelow, vh - 16)),
+      };
+    }
 
     function flightPoint(from, to, u) {
       const e = u * u * (3 - 2 * u);
@@ -980,29 +1392,93 @@ window.__ModuleLoader__.load({
       return rects;
     }
 
-    // Grid-search the window for spots where a whole Hedwig (92x100) fits
-    // without touching any content rectangle; score by clearance to content/edges.
-    function computeBlankSpots() {
+    // 障碍扫描缓存：800ms TTL + 窗口尺寸失效；避免每个 tick / 每次选点都同步长扫。
+    const scanCache = { at: 0, w: 0, h: 0, rects: null };
+    function invalidateObstacleCache() {
+      scanCache.at = 0;
+      scanCache.rects = null;
+    }
+    function getObstacleRects(force) {
       const W = window.innerWidth || 1200;
       const H = window.innerHeight || 800;
-      const obs = collectObstacleRects();
+      const now = Date.now();
+      if (!force && scanCache.rects && scanCache.w === W && scanCache.h === H && now >= scanCache.at && (now - scanCache.at) < SCAN_TTL_MS) {
+        return scanCache.rects;
+      }
+      const rects = collectObstacleRects();
+      scanCache.at = now;
+      scanCache.w = W;
+      scanCache.h = H;
+      scanCache.rects = rects;
+      return rects;
+    }
+    // 把耗时扫描放进浏览器空闲时段（不支持 requestIdleCallback 时退回 setTimeout 0）；返回取消函数。
+    function whenIdle(fn) {
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        const id = window.requestIdleCallback(fn, { timeout: 400 });
+        return function () {
+          try { if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(id); } catch (e) { /* ignore */ }
+        };
+      }
+      const id = setTimeout(function () { fn({ didTimeout: true }); }, 0);
+      return function () { clearTimeout(id); };
+    }
+
+    // Grid-search the window for spots where a whole Hedwig (92x100) fits
+    // without touching any content rectangle; score by clearance to content/edges.
+    // 可传合成 rects / viewport 做纯算法单测与基准；不传则用缓存的实时扫描。
+    function computeBlankSpots(obs, W, H) {
+      const rects = Array.isArray(obs) ? obs : getObstacleRects();
+      const vw = W || window.innerWidth || 1200;
+      const vh = H || window.innerHeight || 800;
+      const stepX = 24, stepY = 22, pad = 6;
+      const nx = Math.max(0, Math.floor((vw - PET_W - 2 * pad) / stepX) + 1);
+      const ny = Math.max(0, Math.floor((vh - PET_H - 2 * pad) / stepY) + 1);
+      if (!nx || !ny) return [];
+      // 1) 二维差分标记「被障碍覆盖的候选格」：O(障碍数 + 候选格数)，不再为每个候选遍历全部障碍。
+      const stride = ny + 1;
+      const diff = new Int32Array((nx + 1) * (ny + 1));
+      for (let k = 0; k < rects.length; k++) {
+        const o = rects[k];
+        let i0 = Math.floor((o.l - PET_W - pad) / stepX) + 1;
+        let i1 = Math.ceil((o.r - pad) / stepX) - 1;
+        let j0 = Math.floor((o.t - PET_H - pad) / stepY) + 1;
+        let j1 = Math.ceil((o.b - pad) / stepY) - 1;
+        if (i0 < 0) i0 = 0;
+        if (j0 < 0) j0 = 0;
+        if (i1 >= nx) i1 = nx - 1;
+        if (j1 >= ny) j1 = ny - 1;
+        if (i0 > i1 || j0 > j1) continue;
+        diff[i0 * stride + j0] += 1;
+        diff[(i1 + 1) * stride + j0] -= 1;
+        diff[i0 * stride + (j1 + 1)] -= 1;
+        diff[(i1 + 1) * stride + (j1 + 1)] += 1;
+      }
       const spots = [];
-      const stepX = 24, stepY = 22;
-      for (let x = 6; x <= W - PET_W - 6; x += stepX) {
-        for (let y = 6; y <= H - PET_H - 6; y += stepY) {
+      for (let i = 0; i < nx; i++) {
+        const x = pad + i * stepX;
+        for (let j = 0; j < ny; j++) {
+          // 2) 原地二维前缀和：>0 即该候选与至少一个障碍相交。
+          let cov = diff[i * stride + j];
+          if (i > 0) cov += diff[(i - 1) * stride + j];
+          if (j > 0) cov += diff[i * stride + (j - 1)];
+          if (i > 0 && j > 0) cov -= diff[(i - 1) * stride + (j - 1)];
+          diff[i * stride + j] = cov;
+          if (cov > 0) continue;
+          const y = pad + j * stepY;
           const l = x, t = y, r = x + PET_W, b = y + PET_H;
-          let blocked = false;
+          // 3) 仅对空白候选求 clearance；用当前 minD 做包围盒剪枝，绝大多数障碍 4 次比较即跳过。
           let minD = 400;
-          for (let i = 0; i < obs.length; i++) {
-            const o = obs[i];
-            if (r > o.l && l < o.r && b > o.t && t < o.b) { blocked = true; break; }
-            const dx = Math.max(o.l - r, l - o.r, 0);
-            const dy = Math.max(o.t - b, t - o.b, 0);
+          for (let k = 0; k < rects.length; k++) {
+            const o = rects[k];
+            if (o.r <= l - minD || o.l >= r + minD || o.b <= t - minD || o.t >= b + minD) continue;
+            const dx = o.l > r ? o.l - r : (l > o.r ? l - o.r : 0);
+            const dy = o.t > b ? o.t - b : (t > o.b ? t - o.b : 0);
+            if (dx === 0 && dy === 0) { minD = 0; break; }
             const d = Math.sqrt(dx * dx + dy * dy);
             if (d < minD) minD = d;
           }
-          if (blocked) continue;
-          const edge = Math.min(l, W - r, t, H - b);
+          const edge = Math.min(l, vw - r, t, vh - b);
           spots.push({ x: x, y: y, clearance: Math.round(minD), score: Math.min(200, minD) + Math.min(40, edge) * 0.5 });
         }
       }
@@ -1013,7 +1489,9 @@ window.__ModuleLoader__.load({
     function pickBlankSpot(opts) {
       opts = opts || {};
       let spots;
-      try { spots = computeBlankSpots(); } catch (e) { spots = []; }
+      try {
+        spots = Array.isArray(opts.spots) ? opts.spots.slice() : computeBlankSpots(opts.rects, opts.width, opts.height);
+      } catch (e) { spots = []; }
       if (!spots.length) return null;
       const kept = [];
       for (let i = 0; i < spots.length && kept.length < 16; i++) {
@@ -1028,17 +1506,21 @@ window.__ModuleLoader__.load({
       const minDist = opts.minDist || 0;
       let pool = kept;
       if (avoid && minDist > 0) {
-        pool = kept.filter(function (s) { return Math.hypot(s.x - avoid.x, s.y - avoid.y) >= minDist; });
-        if (!pool.length) pool = spots.filter(function (s) { return Math.hypot(s.x - avoid.x, s.y - avoid.y) >= minDist; });
-        if (!pool.length) pool = kept;
+        const farEnough = function (s) { return Math.hypot(s.x - avoid.x, s.y - avoid.y) >= minDist; };
+        pool = kept.filter(farEnough);
+        if (!pool.length) pool = spots.filter(farEnough);
+        // A4：过滤后没有候选就返回 null，绝不回退到近点或原点。
+        if (!pool.length) return null;
       }
+      if (!pool.length) return null;
       let total = 0;
       const weights = [];
       for (let i = 0; i < pool.length; i++) {
-        const w = Math.max(1, Math.min(240, pool[i].clearance));
+        const w = Math.max(1, Math.min(240, pool[i].clearance || 0));
         weights.push(w); total += w;
       }
-      let roll = Math.random() * total;
+      const rnd = typeof opts.random === 'function' ? opts.random : Math.random;
+      let roll = rnd() * total;
       for (let i = 0; i < pool.length; i++) {
         roll -= weights[i];
         if (roll <= 0) return pool[i];
@@ -1046,13 +1528,13 @@ window.__ModuleLoader__.load({
       return pool[0];
     }
 
-    function spotBlocked(p) {
+    function spotBlocked(p, obs) {
       try {
-        const obs = collectObstacleRects();
+        const rects = Array.isArray(obs) ? obs : getObstacleRects();
         const l = p.x, t = p.y, r = p.x + PET_W, b = p.y + PET_H;
         let area = 0;
-        for (let i = 0; i < obs.length; i++) {
-          const o = obs[i];
+        for (let i = 0; i < rects.length; i++) {
+          const o = rects[i];
           const w = Math.min(r, o.r) - Math.max(l, o.l);
           const h = Math.min(b, o.b) - Math.max(t, o.t);
           if (w > 0 && h > 0) area += w * h;
@@ -1063,11 +1545,9 @@ window.__ModuleLoader__.load({
 
     function FacePetEntity(props) {
       const canvasRef = useRef(null);
-      const [place, setPlace] = useState('down');
       const [flying, setFlying] = useState(false);
       const [pos, setPos] = useState(function () { return measureDown(); });
       const posRef = useRef(pos);
-      const placeRef = useRef('down');
       const flyingRef = useRef(false);
       const [visible, setVisible] = useState(true);
       const visibleRef = useRef(true);
@@ -1076,6 +1556,10 @@ window.__ModuleLoader__.load({
       const actionRef = useRef(null);
       const nextWhimRef = useRef(0);
       const disposedRef = useRef(false);
+      const flightSeqRef = useRef(0);
+      const wingStopRef = useRef(null);
+      const summonTimerRef = useRef(0);
+      const clickRef = useRef(null);
       const [prey, setPrey] = useState(null);
       const [catchFx, setCatchFx] = useState(null);
       const [card, setCard] = useState(false);
@@ -1083,8 +1567,6 @@ window.__ModuleLoader__.load({
       const cardTimer = useRef(0);
       const [bubble, setBubble] = useState(null);
       const bubbleTimer = useRef(0);
-      const clicksRef = useRef([]);
-      const clickStateRef = useRef({ count: 0, last: 0, timer: 0 });
       const bobRef = useRef({ t0: 0 });
       const curRef = useRef(null);
       const colRef = useRef([255, 200, 61]);
@@ -1092,8 +1574,10 @@ window.__ModuleLoader__.load({
       const { mood, moodRef, histRef, latestRef } = useMood(props);
       const [balance, setBalance] = useState(null);
       const balanceRef = useRef(null);
+      const balanceSeqRef = useRef(0);
       const loadBalance = props.loadBalance;
 
+      // 隐藏（回家）后停掉 rAF 空转；重新召唤时再恢复。
       useCanvasLoop(canvasRef, PET_W, function (canvas, W, t, blink, gaze) {
         const g = canvas.getContext('2d');
         const moodKey = moodRef.current;
@@ -1118,19 +1602,35 @@ window.__ModuleLoader__.load({
         }
         const flight = flightInfoRef.current;
         paintPet(g, W, t, flight, cur, colRef.current, blink, gaze);
-      });
+      }, visible);
+
+      // ---- balance: 统一走带序号/卸载守卫的 fetchBalance ----
+      function fetchBalance() {
+        if (typeof loadBalance !== 'function') return Promise.resolve(null);
+        const seq = ++balanceSeqRef.current;
+        let p;
+        try { p = Promise.resolve(loadBalance()); } catch (e) { p = Promise.resolve(null); }
+        return p.then(function (res) {
+          if (disposedRef.current || seq !== balanceSeqRef.current || !res) return null;
+          res.at = Date.now();
+          balanceRef.current = res;
+          setBalance(res);
+          return res;
+        }).catch(function () { return null; });
+      }
 
       useEffect(function () {
         let alive = true;
         function refresh() {
-          if (typeof loadBalance !== 'function') return;
-          Promise.resolve(loadBalance()).then(function (res) {
-            if (!alive) return;
-            const val = res || { status: 'error' };
-            balanceRef.current = val;
-            setBalance(val);
-          }).catch(function () {
-            if (alive) { balanceRef.current = { status: 'error' }; setBalance({ status: 'error' }); }
+          if (!alive) return;
+          fetchBalance().then(function (res) {
+            if (!alive || disposedRef.current || res) return;
+            // 失败/异常时安全降级（仅当还没有任何余额状态时）。
+            if (!balanceRef.current) {
+              const err = { status: 'error', at: Date.now() };
+              balanceRef.current = err;
+              setBalance(err);
+            }
           });
         }
         refresh();
@@ -1143,8 +1643,10 @@ window.__ModuleLoader__.load({
         const t1 = setTimeout(function () { showCard(10000); }, 700);
         let resizeTimer = 0;
         function onResize() {
+          invalidateObstacleCache();
           clearTimeout(resizeTimer);
           resizeTimer = setTimeout(function () {
+            resizeTimer = 0;
             if (disposedRef.current || flyingRef.current || !visibleRef.current || actionRef.current) return;
             const p = posRef.current;
             const W = window.innerWidth, H = window.innerHeight;
@@ -1157,8 +1659,14 @@ window.__ModuleLoader__.load({
         nextWhimRef.current = Date.now() + 6500;
         return function () {
           disposedRef.current = true;
-          clearTimeout(t1); clearTimeout(cardTimer.current); clearTimeout(bubbleTimer.current); clearTimeout(resizeTimer); clearTimeout(clickStateRef.current.timer);
+          clearTimeout(t1);
+          clearTimeout(cardTimer.current); cardTimer.current = 0;
+          clearTimeout(bubbleTimer.current); bubbleTimer.current = 0;
+          clearTimeout(resizeTimer);
+          clearTimeout(summonTimerRef.current); summonTimerRef.current = 0;
+          if (clickRef.current) clickRef.current.reset();
           cancelAction();
+          stopWing();
           window.removeEventListener('resize', onResize);
           petBus.subs.delete(onBus);
         };
@@ -1166,12 +1674,10 @@ window.__ModuleLoader__.load({
 
       // ---- autonomous behaviour scheduler ----
       useEffect(function () {
-        let tickN = 0;
         const id = setInterval(function () {
           if (disposedRef.current) return;
           if (!visibleRef.current || flyingRef.current || actionRef.current) return;
-          tickN += 1;
-          if (tickN % 5 === 0 && spotBlocked(posRef.current)) { relocateBlocked(); return; }
+          if (clickRef.current && clickRef.current.isPending()) return; // 点击确认等待期间不启动自主行为
           if (cardRef.current) return;
           if (Date.now() < nextWhimRef.current) return;
           startWhim();
@@ -1179,34 +1685,80 @@ window.__ModuleLoader__.load({
         return function () { clearInterval(id); };
       }, []);
 
+      // ---- 被内容占位巡检：把耗时 DOM 扫描放进空闲回调，不阻塞 6s 定时器 ----
+      useEffect(function () {
+        let cancelIdle = null;
+        const id = setInterval(function () {
+          if (disposedRef.current || !visibleRef.current || flyingRef.current || actionRef.current) return;
+          if (clickRef.current && clickRef.current.isPending()) return;
+          if (cancelIdle) { cancelIdle(); cancelIdle = null; }
+          cancelIdle = whenIdle(function () {
+            cancelIdle = null;
+            if (disposedRef.current || !visibleRef.current || flyingRef.current || actionRef.current) return;
+            const rects = getObstacleRects(true);
+            if (spotBlocked(posRef.current, rects)) relocateBlocked();
+          });
+        }, 6000);
+        return function () { clearInterval(id); if (cancelIdle) cancelIdle(); cancelIdle = null; };
+      }, []);
+
+      // ---- click state machine（单击 / 双击 / 三连点）----
+      if (!clickRef.current) {
+        clickRef.current = createClickMachine({
+          now: function () { return performance.now(); },
+          canClick: function () { return !flyingRef.current && visibleRef.current && !disposedRef.current; },
+          onFirst: function () {
+            // 首击：正在自主行为（非飞行）→ 立即停住并把下一次自主行为推后。
+            if (actionRef.current) cancelAction();
+            nextWhimRef.current = Math.max(nextWhimRef.current, Date.now() + 2600);
+          },
+          onSingle: function () {
+            if (flyingRef.current || !visibleRef.current || disposedRef.current) return;
+            histRef.current.pokedUntil = Date.now() + 1400;
+            moodRef.current = 'happy';
+            showCard(7000);
+          },
+          onDouble: function () {
+            shoo();
+          },
+          onTriple: function () {
+            if (flyingRef.current || !visibleRef.current) return;
+            cancelAction();
+            void flyTo('home');
+          },
+        });
+      }
+
       function showCard(ms) {
+        if (disposedRef.current) return;
         cardRef.current = true;
         setCard(true);
         clearTimeout(cardTimer.current);
-        cardTimer.current = setTimeout(function () { cardRef.current = false; setCard(false); }, ms);
-        if (typeof loadBalance === 'function') {
-          const cur = balanceRef.current;
-          const stale = !cur || cur.at === undefined || (Date.now() - (cur.at || 0) > 30000);
-          if (stale) {
-            Promise.resolve(loadBalance()).then(function (res) {
-              if (!res) return;
-              res.at = Date.now();
-              balanceRef.current = res; setBalance(res);
-            }).catch(function () { /* ignore */ });
-          }
-        }
+        cardTimer.current = setTimeout(function () {
+          cardTimer.current = 0;
+          if (disposedRef.current) return;
+          cardRef.current = false;
+          setCard(false);
+        }, ms);
+        const cur = balanceRef.current;
+        const stale = !cur || cur.at === undefined || (Date.now() - (cur.at || 0) > 30000);
+        if (stale) void fetchBalance();
       }
 
       function hideCard() {
         cardRef.current = false;
         setCard(false);
         clearTimeout(cardTimer.current);
+        cardTimer.current = 0;
       }
 
       function flashBubble(text) {
         setBubble(text);
         clearTimeout(bubbleTimer.current);
-        bubbleTimer.current = setTimeout(function () { setBubble(null); }, 1600);
+        bubbleTimer.current = setTimeout(function () {
+          bubbleTimer.current = 0;
+          if (!disposedRef.current) setBubble(null);
+        }, 1600);
       }
 
       // ---- action plumbing ----
@@ -1217,41 +1769,61 @@ window.__ModuleLoader__.load({
       }
 
       function endAction(a) {
-        if (actionRef.current === a) actionRef.current = null;
+        // B8：只有仍是「当前动作」时才清理，旧异步链不能清掉新动作的参数/引用。
+        if (actionRef.current !== a) return;
+        actionRef.current = null;
         actionParamsRef.current = null;
+      }
+
+      function stopWing() {
+        const w = wingStopRef.current;
+        wingStopRef.current = null;
+        if (typeof w === 'function') { try { w(); } catch (e) { /* ignore */ } }
       }
 
       function cancelAction() {
         const a = actionRef.current;
-        if (!a) return;
-        a.cancelled = true;
-        actionRef.current = null;
-        try { a.timers.forEach(function (f) { f(); }); } catch (e) { /* ignore */ }
+        if (a) {
+          a.cancelled = true;
+          actionRef.current = null;
+          try { a.timers.forEach(function (f) { f(); }); } catch (e) { /* ignore */ }
+        }
+        // 任何进行中的飞行/动作参数立即失效：旧 rAF 帧凭 flightSeqRef 自我终止，不再 setPos。
+        flightSeqRef.current += 1;
+        stopWing();
         actionParamsRef.current = null;
         flightInfoRef.current = null;
-        setPrey(null);
-        setCatchFx(null);
+        if (!disposedRef.current) { setPrey(null); setCatchFx(null); }
       }
 
-      function sleepA(ms, a) {
+      // 动作内的帧循环：注册 finish 到 a.timers，cancelAction 能立刻 resolve 并取消 rAF。
+      function animFrame(a, ms, fn) {
         return new Promise(function (resolve) {
-          if (a.cancelled || disposedRef.current) { resolve(); return; }
-          const t = setTimeout(resolve, ms);
-          a.timers.push(function () { clearTimeout(t); resolve(); });
+          let done = false;
+          let raf = 0;
+          function finish() {
+            if (done) return;
+            done = true;
+            if (raf) cancelAnimationFrame(raf);
+            resolve();
+          }
+          a.timers.push(finish);
+          const t0 = performance.now();
+          function step(now) {
+            if (disposedRef.current || a.cancelled || actionRef.current !== a) { finish(); return; }
+            const u = Math.min(1, (now - t0) / ms);
+            fn(u, now / 1000);
+            if (u < 1) raf = requestAnimationFrame(step);
+            else finish();
+          }
+          raf = requestAnimationFrame(step);
         });
       }
 
       function animParams(a, ms, fn) {
-        return new Promise(function (resolve) {
-          const t0 = performance.now();
-          function step(now) {
-            if (disposedRef.current || a.cancelled) { resolve(); return; }
-            const u = Math.min(1, (now - t0) / ms);
-            actionParamsRef.current = fn(u, now / 1000);
-            if (u < 1) requestAnimationFrame(step);
-            else resolve();
-          }
-          requestAnimationFrame(step);
+        return animFrame(a, ms, function (u, t) {
+          if (a.cancelled || actionRef.current !== a) return;
+          actionParamsRef.current = fn(u, t);
         });
       }
 
@@ -1259,27 +1831,46 @@ window.__ModuleLoader__.load({
         opts = opts || {};
         return new Promise(function (resolve) {
           if (a && a.cancelled) { resolve(false); return; }
+          if (disposedRef.current) { resolve(false); return; }
+          const seq = ++flightSeqRef.current; // 每次飞行一个新令牌，旧 rAF 帧全部失效
           const start = performance.now();
           const beats = opts.beats || FLIGHT_BEATS;
-          if (opts.sound !== false) playWingbeats(dur, beats);
+          if (opts.sound !== false) {
+            stopWing();
+            wingStopRef.current = playWingbeats(dur, beats);
+          }
+          function alive() {
+            return !disposedRef.current && seq === flightSeqRef.current && !(a && a.cancelled);
+          }
           function step(now) {
-            if (disposedRef.current || (a && a.cancelled)) { flightInfoRef.current = null; resolve(false); return; }
+            if (!alive()) {
+              if (seq === flightSeqRef.current) flightInfoRef.current = null;
+              resolve(false);
+              return;
+            }
             const u = Math.min(1, (now - start) / dur);
             const pt = flightPoint(from, to, u);
             posRef.current = pt; setPos(pt);
             const glide = (u > 0.42 && u < 0.56) ? Math.sin(((u - 0.42) / 0.14) * Math.PI) : 0;
             const landing = u > 0.78 ? Math.min(1, (u - 0.78) / 0.22) : 0;
             flightInfoRef.current = { u: u, phase: u * Math.PI * 2 * beats, glide: glide, landing: landing, dir: dir };
-            if (u < 1) requestAnimationFrame(step);
-            else { flightInfoRef.current = null; posRef.current = to; setPos(to); bobRef.current = { t0: performance.now() }; resolve(true); }
+            if (u < 1) { requestAnimationFrame(step); return; }
+            flightInfoRef.current = null;
+            posRef.current = to;
+            setPos(to);
+            bobRef.current = { t0: performance.now() };
+            resolve(true);
           }
           requestAnimationFrame(step);
         });
       }
 
+      // 飞向 home（左上角头像旁）或 down（右下角 base）。落地按目标决定隐藏 / 显示信息卡。
       async function flyTo(target) {
-        if (flyingRef.current) return;
+        if (flyingRef.current || disposedRef.current) return false;
         cancelAction();
+        if (clickRef.current) clickRef.current.reset();
+        clearTimeout(summonTimerRef.current); summonTimerRef.current = 0;
         const from = posRef.current;
         const to = target === 'home' ? measureHome() : measureDown();
         const dir = target === 'home' ? -1 : 1;
@@ -1287,28 +1878,47 @@ window.__ModuleLoader__.load({
         flyingRef.current = true; setFlying(true);
         const ok = await animateFlight(from, to, FLIGHT_MS, dir, { beats: FLIGHT_BEATS }, null);
         flyingRef.current = false; setFlying(false);
-        if (!ok || disposedRef.current) return;
-        placeRef.current = target; setPlace(target);
+        if (!ok || disposedRef.current) return false;
         if (target === 'down') { visibleRef.current = true; setVisible(true); showCard(10000); }
         else { visibleRef.current = false; setVisible(false); }
+        return true;
       }
 
+      // 三连点左上角头像 = 召唤 / 带回（无论在哪）：
+      // 隐藏 → 从头像处飞到 base，落地显示卡 10s；可见且在 base（≤24px）→ 只显示卡 7s；
+      // 可见但在别处 → 取消当前行为，从当前位置飞回 base，落地显示卡 10s，不隐藏；飞行中忽略。
       function summon() {
-        if (flyingRef.current) return;
-        if (visibleRef.current) { if (placeRef.current === 'down') showCard(7000); return; }
+        if (flyingRef.current || disposedRef.current) return;
+        if (clickRef.current) clickRef.current.reset();
+        if (!visibleRef.current) {
+          cancelAction();
+          clearTimeout(summonTimerRef.current);
+          const from = measureHome();
+          posRef.current = from; setPos(from);
+          visibleRef.current = true; setVisible(true);
+          summonTimerRef.current = setTimeout(function () {
+            summonTimerRef.current = 0;
+            if (!disposedRef.current && !flyingRef.current) void flyTo('down');
+          }, 40);
+          return;
+        }
+        const base = measureDown();
+        const p = posRef.current;
+        if (Math.hypot(p.x - base.x, p.y - base.y) <= HOME_EPS) {
+          cancelAction();
+          showCard(7000);
+          return;
+        }
         cancelAction();
-        const from = measureHome();
-        posRef.current = from; setPos(from);
-        placeRef.current = 'down';
-        visibleRef.current = true; setVisible(true);
-        setTimeout(function () { void flyTo('down'); }, 40);
+        void flyTo('down');
       }
 
       async function flyToPoint(to, opts, a) {
         opts = opts || {};
-        if (flyingRef.current) return false;
+        if (flyingRef.current || disposedRef.current) return false;
         const from = posRef.current;
         const dir = to.x < from.x ? -1 : 1;
+        if (clickRef.current) clickRef.current.reset();
         flyingRef.current = true; setFlying(true);
         const ok = await animateFlight(from, to, opts.dur || FLIGHT_MS, dir, { beats: opts.beats || FLIGHT_BEATS, sound: opts.sound !== false }, a || null);
         flyingRef.current = false; setFlying(false);
@@ -1318,10 +1928,11 @@ window.__ModuleLoader__.load({
       }
 
       function shoo() {
-        if (flyingRef.current || !visibleRef.current) return;
+        if (flyingRef.current || !visibleRef.current || disposedRef.current) return;
         cancelAction();
         hideCard();
         const from = posRef.current;
+        // A4：没有满足 ≥160px 的空白落点 → 原地不动 + 提示，绝不飞回原点/原地拍翅。
         const spot = pickBlankSpot({ avoid: from, minDist: 160 });
         if (!spot) { flashBubble('没地方可去…'); return; }
         histRef.current.pokedUntil = Date.now() + 1200;
@@ -1329,11 +1940,13 @@ window.__ModuleLoader__.load({
       }
 
       function relocateBlocked() {
-        if (flyingRef.current || !visibleRef.current) return;
+        if (flyingRef.current || !visibleRef.current || disposedRef.current) return;
         cancelAction();
         hideCard();
         const from = posRef.current;
-        const spot = pickBlankSpot({ avoid: from, minDist: 120 });
+        // A4：先找离当前位置足够远的无冲突空白点；退而求其次允许近一点的无冲突点；仍没有就原地不动。
+        let spot = pickBlankSpot({ avoid: from, minDist: 120 });
+        if (!spot) spot = pickBlankSpot({ minDist: 0 });
         if (!spot) return;
         void flyToPoint(spot, { reason: 'layout' });
       }
@@ -1341,40 +1954,24 @@ window.__ModuleLoader__.load({
       function onPetClick(ev) {
         if (ev && ev.preventDefault) ev.preventDefault();
         if (ev && ev.stopPropagation) ev.stopPropagation();
-        if (flyingRef.current) return;
-        const now = performance.now();
-        const st = clickStateRef.current;
-        if (now - st.last > 450) st.count = 0;
-        st.last = now;
-        st.count += 1;
-        clearTimeout(st.timer);
-        if (st.count >= 3) {
-          st.count = 0;
-          cancelAction();
-          void flyTo('home');
-          return;
-        }
-        if (st.count === 2) {
-          st.timer = setTimeout(function () {
-            st.count = 0;
-            if (flyingRef.current) return;
-            shoo();
-          }, 430);
-          return;
-        }
-        st.timer = setTimeout(function () {
-          st.count = 0;
-          if (flyingRef.current || !visibleRef.current) return;
-          cancelAction();
-          histRef.current.pokedUntil = Date.now() + 1400;
-          moodRef.current = 'happy';
-          showCard(7000);
-        }, 330);
+        if (flyingRef.current || !visibleRef.current || disposedRef.current) return;
+        if (!clickRef.current) return;
+        clickRef.current.click(performance.now());
+      }
+
+      function onPetKeyDown(ev) {
+        if (!ev) return;
+        const k = ev.key;
+        if (k !== 'Enter' && k !== ' ' && k !== 'Spacebar' && k !== 'Space') return;
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        onPetClick(ev);
       }
 
       // ---- Hedwig's autonomous whims ----
       function startWhim() {
-        if (actionRef.current || flyingRef.current || !visibleRef.current) return;
+        if (actionRef.current || flyingRef.current || !visibleRef.current || disposedRef.current) return;
+        if (clickRef.current && clickRef.current.isPending()) return;
         const nearBottom = posRef.current.y > window.innerHeight - PET_H - 120;
         const table = [
           ['watch', 2.0],
@@ -1393,7 +1990,7 @@ window.__ModuleLoader__.load({
       }
 
       async function runWhim(kind) {
-        if (actionRef.current) return;
+        if (actionRef.current || disposedRef.current) return;
         const a = beginAction(kind);
         try {
           if (kind === 'watch') await whimWatch(a);
@@ -1409,7 +2006,7 @@ window.__ModuleLoader__.load({
 
       async function whimWatch(a) {
         const dir = Math.random() < 0.5 ? -1 : 1;
-        await animParams(a, 2500, function (u, t) {
+        await animParams(a, 2500, function (u) {
           return {
             tilt: 0.17 * dir * Math.sin(u * Math.PI * 2.4),
             gazeX: 0.4 * dir * Math.sin(u * Math.PI * 1.6),
@@ -1440,36 +2037,43 @@ window.__ModuleLoader__.load({
 
       async function whimStroll(a) {
         const from = posRef.current;
-        const baseY = from.y;
-        const dir = Math.random() < 0.5 ? -1 : 1;
+        const W = window.innerWidth || 1200;
+        const H = window.innerHeight || 800;
+        const baseY = clampNum(from.y, 6, Math.max(6, H - PET_H - 6));
+        const dir0 = Math.random() < 0.5 ? -1 : 1;
         const dist = 110 + Math.random() * 150;
-        let tx = clampNum(from.x + dir * dist, 12, window.innerWidth - PET_W - 12);
-        if (Math.abs(tx - from.x) < 40) tx = clampNum(from.x - dir * dist, 12, window.innerWidth - PET_W - 12);
-        const to = { x: tx, y: baseY };
+        const maxX = Math.max(12, W - PET_W - 12);
+        function targetFor(d) {
+          return { x: clampNum(from.x + d * dist, 12, maxX), y: baseY };
+        }
+        let to = targetFor(dir0);
+        if (Math.abs(to.x - from.x) < 40) to = targetFor(-dir0);
+        // B7：落点必须不在内容上（spotBlocked）；否则反向再试，仍不可用就放弃这次溜达。
+        const usable = function (t) { return !!t && Math.abs(t.x - from.x) >= 40 && !spotBlocked(t); };
+        if (!usable(to)) {
+          const alt = targetFor(to.x >= from.x ? -1 : 1);
+          if (usable(alt)) to = alt;
+          else return;
+        }
         const dur = 2600 + Math.random() * 900;
         const hops = 7;
-        await new Promise(function (resolve) {
-          const t0 = performance.now();
-          function step(now) {
-            if (disposedRef.current || a.cancelled) { resolve(); return; }
-            const u = Math.min(1, (now - t0) / dur);
-            const e = u * u * (3 - 2 * u);
-            const x = from.x + (to.x - from.x) * e;
-            const hop = Math.abs(Math.sin(u * Math.PI * hops)) * 11;
-            posRef.current = { x: x, y: baseY - hop };
-            setPos(posRef.current);
-            actionParamsRef.current = { tilt: Math.sin(u * Math.PI * hops * 2) * 0.07, lift: 0, bounce: 0, ruffle: 0, branch: 0, grip: 0 };
-            if (u < 1) requestAnimationFrame(step);
-            else { posRef.current = to; setPos(to); actionParamsRef.current = null; resolve(); }
-          }
-          requestAnimationFrame(step);
+        await animFrame(a, dur, function (u) {
+          const e = u * u * (3 - 2 * u);
+          const x = from.x + (to.x - from.x) * e;
+          const hop = Math.abs(Math.sin(u * Math.PI * hops)) * 11;
+          const p = { x: x, y: baseY - hop };
+          posRef.current = p; setPos(p);
+          actionParamsRef.current = { tilt: Math.sin(u * Math.PI * hops * 2) * 0.07, lift: 0, bounce: 0, ruffle: 0, branch: 0, grip: 0 };
         });
+        if (a.cancelled || disposedRef.current || actionRef.current !== a) return;
+        posRef.current = to; setPos(to); actionParamsRef.current = null;
       }
 
       async function whimLookout(a) {
         const from = posRef.current;
         const spot = pickBlankSpot({ avoid: from, minDist: 150 });
-        if (!spot) return;
+        // A4：没有合适空白点 → 不飞、不原地拍翅，改做原地 watch。
+        if (!spot) { await whimWatch(a); return; }
         const ok = await flyToPoint(spot, { dur: FLIGHT_MS }, a);
         if (!ok || a.cancelled) return;
         await animParams(a, 4200 + Math.random() * 1500, function (u, t) {
@@ -1501,7 +2105,7 @@ window.__ModuleLoader__.load({
         await animParams(a, 700, function () {
           return { bounce: 1, beakOpen: 0.7, blush: 0.5, eyeOpen: 1.05, gazeX: 0, gazeY: 0 };
         });
-        setCatchFx(null);
+        if (!a.cancelled) setCatchFx(null);
         if (a.cancelled) return;
         await flyToPoint(from, { dur: 1700, beats: 4 }, a);
       }
@@ -1510,7 +2114,7 @@ window.__ModuleLoader__.load({
 
       const snap = latestRef.current || {};
       const s = snap.data || { ok: false };
-      const agg = snap.agg || { sessions: 0, tokens: 0 };
+      const agg = snap.agg || { sessions: 0, tokens: 0, cost: 0, priced: 0, unpriced: 0 };
       const bal = balance || balanceRef.current;
       let balLine = '余额：正在读取…';
       if (bal) {
@@ -1518,29 +2122,43 @@ window.__ModuleLoader__.load({
         else if (bal.status === 'signed-out') balLine = '余额：未登录开放平台账号';
         else if (bal.status === 'error') balLine = '余额：读取失败（稍后自动重试）';
       }
+      const nowMs = Date.now();
+      const cost = summarizeCost({ data: s, agg: agg }, nowMs);
       const lines = s.ok ? [
         '本会话 ' + fmtTokens(s.total) + ' tokens · ' + s.turns + ' 轮 · ' + s.steps + ' 步',
         '上下文 ' + Math.round((s.ratio || 0) * 100) + '% · LLM ' + fmtDur(s.llmMs) + ' · 共 ' + s.turns + ' 轮',
-        '本机累计 ' + fmtTokens(agg.tokens) + ' tokens · ' + agg.sessions + ' 个会话',
+        '本机累计 ' + fmtTokens(agg.tokens) + ' tokens · ' + (agg.sessions || 0) + ' 个会话',
       ] : ['未读到当前会话数据'];
+      const costLines = [cost.costLine];
+      if (cost.cacheLine) costLines.push(cost.cacheLine);
+      costLines.push(cost.totalLine);
 
       if (!visible) return null;
 
+      const W = window.innerWidth || 1200;
+      const H = window.innerHeight || 800;
       const cardVisible = card && !flying;
-      const cardLeft = clampNum(pos.x - 220, 12, Math.max(12, window.innerWidth - 330));
-      const cardTop = clampNum(pos.y - 152, 12, Math.max(12, window.innerHeight - 160));
-      const cardStyle = { left: cardLeft + 'px', top: cardTop + 'px' };
+      const cardPos = cardLayout(pos, W, H);
+      const cardStyle = {
+        left: cardPos.left + 'px',
+        width: cardPos.width + 'px',
+        boxSizing: 'border-box',
+        maxHeight: cardPos.maxHeight + 'px',
+        overflow: 'hidden',
+      };
+      if (cardPos.above) cardStyle.bottom = cardPos.bottom + 'px';
+      else cardStyle.top = cardPos.top + 'px';
 
       const cardNode = cardVisible ? h('div', {
         'data-face-pet-card': '1',
         style: Object.assign({
           position: 'fixed', zIndex: 99998, pointerEvents: 'none',
-          width: '312px', padding: '12px 15px 10px', borderRadius: '14px',
+          padding: '12px 15px 10px', borderRadius: '14px',
           background: 'linear-gradient(180deg, #fdf8e8 0%, #f5ebd2 100%)',
           border: '1px solid #c9a34e',
           boxShadow: '0 12px 32px rgba(20,12,40,0.35), inset 0 0 0 1px rgba(255,255,255,0.5)',
           color: '#3a2c12',
-          font: '12px/1.7 "Microsoft YaHei", "Segoe UI", sans-serif',
+          font: '12px/1.68 "Microsoft YaHei", "Segoe UI", sans-serif',
         }, cardStyle),
       },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '13px', marginBottom: '4px', letterSpacing: '0.03em' } },
@@ -1549,8 +2167,14 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: { fontWeight: 700, color: '#7a5512' } }, balLine),
         lines.map(function (line, i) { return h('div', { key: i }, line); }),
+        h('div', { style: { marginTop: '6px', paddingTop: '5px', borderTop: '1px dashed rgba(150,110,40,0.35)' } },
+          h('div', { style: { fontWeight: 700, color: '#7a5512' } }, costLines[0]),
+          costLines.slice(1).map(function (line, i) { return h('div', { key: 'cost' + i, style: { color: '#5b4418' } }, line); })
+        ),
         h('div', { style: { marginTop: '6px', paddingTop: '5px', borderTop: '1px dashed rgba(150,110,40,0.35)', fontSize: '11px', opacity: 0.72 } },
-          '单击 = 看这份用量 · 双击 = 赶我去别处 · 三连点 = 回家（连点三下左上角头像召唤）')
+          h('div', null, '单击 = 看这份用量与花费 · 双击 = 赶我去别处 · 三连点 = 回家 · 连点三下左上角头像 = 叫回 / 召唤'),
+          h('div', null, '按官方价目估算，非账单 · 数据仅在本机计算')
+        )
       ) : null;
 
       const style = {
@@ -1593,9 +2217,13 @@ window.__ModuleLoader__.load({
         catchNode,
         h('div', {
           'data-face-pet-entity': '1',
+          role: 'button',
+          tabIndex: 0,
+          'aria-label': '海德薇：单击看用量与花费 · 双击赶去别处 · 三连点回家 · 连点三下左上角头像 = 叫回 / 召唤',
           style: style,
           onClick: onPetClick,
-          title: '海德薇：单击看用量 · 双击赶去别处 · 三连点回家；连点三下左上角头像召唤',
+          onKeyDown: onPetKeyDown,
+          title: '海德薇：单击看用量与花费 · 双击赶去别处 · 三连点回家 · 连点三下左上角头像 = 叫回 / 召唤',
         }, h('canvas', {
           ref: canvasRef,
           width: PET_W * 2, height: PET_W * 2,
@@ -1614,8 +2242,53 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // 纯逻辑 / 关键阈值集中暴露给契约测试（测试用 vm 加载本文件后取 __test）；组件内部只使用这一份实现。
+    const __test = {
+      CLICK_GAP_MS: CLICK_GAP_MS,
+      CLICK_ACTION_LOCK_MS: CLICK_ACTION_LOCK_MS,
+      SCAN_TTL_MS: SCAN_TTL_MS,
+      HOME_EPS: HOME_EPS,
+      CARD_W: CARD_W,
+      CARD_EST_H: CARD_EST_H,
+      FLIGHT_MS: FLIGHT_MS,
+      FLIGHT_BEATS: FLIGHT_BEATS,
+      PRICE_TABLE_CNY: PRICE_TABLE_CNY,
+      PEAK_HOLIDAYS: PEAK_HOLIDAYS.slice(),
+      PEAK_EFFECTIVE_AT: PEAK_EFFECTIVE_AT,
+      WEEKEND_OFFPEAK_EFFECTIVE_AT: WEEKEND_OFFPEAK_EFFECTIVE_AT,
+      PET_BLOCK_SELECTOR: PET_BLOCK_SELECTOR,
+      modelInfo: modelInfo,
+      priceForModel: priceForModel,
+      isPeakAt: isPeakAt,
+      peakPhaseAt: peakPhaseAt,
+      estimateCost: estimateCost,
+      summarizeCost: summarizeCost,
+      fmtCny: fmtCny,
+      fmtTokens: fmtTokens,
+      normalizeTokens: normalizeTokens,
+      tokenTotal: tokenTotal,
+      cardLayout: cardLayout,
+      walletText: walletText,
+      createClickMachine: createClickMachine,
+      computeBlankSpots: computeBlankSpots,
+      pickBlankSpot: pickBlankSpot,
+      spotBlocked: spotBlocked,
+      collectObstacleRects: collectObstacleRects,
+      getObstacleRects: getObstacleRects,
+      invalidateObstacleCache: invalidateObstacleCache,
+      whenIdle: whenIdle,
+      readSession: readSession,
+      readModelSelection: readModelSelection,
+      pickMainSession: pickMainSession,
+      aggregateSessions: aggregateSessions,
+      buildLines: buildLines,
+      flightPoint: flightPoint,
+      clampNum: clampNum,
+    };
+
     return {
       inject: ['slots', 'remote', 'remote.account'],
+      __test: __test,
       apply(ctx) {
         function accountMeta() {
           let version = '0.0.0';
