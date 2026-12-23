@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const BASE = {
       eyeOpen: 1, arc: 0, pupil: 1, gazeX: 0, gazeY: 0,
       browIn: 0, browOut: 0, browRaise: 0,
-      beakOpen: 0, blush: 0, tilt: 0, lift: 0, bounce: 0, thinking: 0, zzz: 0, ruffle: 0,
+      beakOpen: 0, blush: 0, tilt: 0, lift: 0, bounce: 0, thinking: 0, zzz: 0, ruffle: 0, branch: 1, grip: 1, bob: 0,
     };
 
     // Hedwig palette: amber eyes by default; mood shifts the iris/glow accent.
@@ -276,6 +276,80 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------- full-body Hedwig (perched / flying) ----------------
+    function drawLeaf(g, x, y, rot, s, fill) {
+      g.save();
+      g.translate(x, y);
+      g.rotate(rot);
+      const k = s || 1;
+      g.fillStyle = fill || '#86a85c';
+      g.beginPath();
+      g.ellipse(0, 0, 4.6 * k, 2.1 * k, 0, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(60,80,30,0.35)'; g.lineWidth = 0.7; g.stroke();
+      g.strokeStyle = 'rgba(240,255,220,0.5)'; g.lineWidth = 0.8;
+      g.beginPath(); g.moveTo(-3 * k, 0); g.lineTo(3 * k, 0); g.stroke();
+      g.restore();
+    }
+
+    // A small enchanted twig under Hedwig's talons (drawn in the 120-unit pet space).
+    function drawBranch(g, alpha, bob, scale) {
+      if (!alpha || alpha <= 0.01) return;
+      g.save();
+      g.globalAlpha = Math.max(0, Math.min(1, alpha));
+      g.translate(60, 108 + (bob || 0));
+      g.scale(scale || 1, scale || 1);
+      g.translate(-60, -108);
+
+      g.strokeStyle = '#6b4f2e'; g.lineWidth = 3.6; g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(2, 114);
+      g.quadraticCurveTo(34, 104, 62, 108);
+      g.quadraticCurveTo(92, 112, 120, 102);
+      g.stroke();
+      g.strokeStyle = 'rgba(170,128,76,0.85)'; g.lineWidth = 1.3;
+      g.beginPath();
+      g.moveTo(6, 110.5);
+      g.quadraticCurveTo(36, 101.5, 62, 105.5);
+      g.quadraticCurveTo(90, 108.5, 116, 100.5);
+      g.stroke();
+
+      g.strokeStyle = '#6b4f2e'; g.lineWidth = 2.2;
+      g.beginPath(); g.moveTo(30, 106); g.quadraticCurveTo(24, 98, 20, 92); g.stroke();
+      g.beginPath(); g.moveTo(92, 108); g.quadraticCurveTo(98, 99, 104, 92); g.stroke();
+      g.beginPath(); g.moveTo(62, 106); g.quadraticCurveTo(63, 99, 67, 93); g.stroke();
+      g.beginPath(); g.moveTo(44, 106); g.quadraticCurveTo(45, 112, 48, 117); g.stroke();
+
+      drawLeaf(g, 19, 90, -0.75, 1, '#7fa457');
+      drawLeaf(g, 13, 96, -1.35, 0.8, '#93b56a');
+      drawLeaf(g, 106, 90, -0.55, 1, '#86a85c');
+      drawLeaf(g, 112, 96, -0.05, 0.78, '#9dbf72');
+      drawLeaf(g, 68, 91, 0.22, 0.95, '#8fb060');
+      drawLeaf(g, 61, 94, -0.5, 0.7, '#7fa457');
+      drawLeaf(g, 49, 117, 1.15, 0.8, '#8fb060');
+      drawLeaf(g, 88, 112, 0.7, 0.72, '#93b56a');
+      g.restore();
+    }
+
+    // Curled talons that close around the twig when Hedwig grips it.
+    function drawToes(g, amount) {
+      if (!amount || amount <= 0.02) return;
+      const a = Math.min(1, amount);
+      for (const fx of [52, 68]) {
+        for (const dx of [-4.4, 0, 4.4]) {
+          g.strokeStyle = '#d9a33a'; g.lineWidth = 2.2; g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(fx + dx * 0.45, 106);
+          g.quadraticCurveTo(fx + dx * 0.95, 110 + 1.5 * a, fx + dx * 1.1, 106 + 8.5 * a);
+          g.stroke();
+          g.strokeStyle = '#6b5127'; g.lineWidth = 1.4;
+          g.beginPath();
+          g.moveTo(fx + dx * 1.1, 106 + 8.5 * a);
+          g.lineTo(fx + dx * 1.1 - 0.5, 108.5 + 8.5 * a);
+          g.stroke();
+        }
+      }
+    }
+
     function paintPet(g, W, t, flight, cur, col, blink, gaze) {
       const k = W / 120;
       g.setTransform(k, 0, 0, k, 0, 0);
@@ -298,6 +372,8 @@ window.__ModuleLoader__.load({
           g.fillStyle = 'rgba(255,240,190,' + a.toFixed(3) + ')';
           g.beginPath(); g.arc(102 + i * 4 * dir, 80 + i * 9 + Math.sin(t * 8 + i) * 3, 1.8 - i * 0.3, 0, Math.PI * 2); g.fill();
         }
+
+        if (landing > 0.2) drawBranch(g, Math.min(1, (landing - 0.2) / 0.4), 0, 0.78 + 0.22 * Math.min(1, landing));
 
         g.save();
         const lean = dir * 0.34 * (1 - landing) + Math.sin(phase) * 0.045 - landing * dir * 0.10;
@@ -372,14 +448,16 @@ window.__ModuleLoader__.load({
           g.strokeStyle = '#d9a33a'; g.lineWidth = 2; g.lineCap = 'round';
           g.beginPath(); g.moveTo(58, 94); g.lineTo(62, 98); g.moveTo(64, 94); g.lineTo(68, 98); g.stroke();
         }
+        if (landing > 0.5) drawToes(g, Math.min(1, (landing - 0.5) / 0.34));
 
         g.restore();
         return;
       }
 
       // ---------- perched ----------
+      drawBranch(g, cur.branch, cur.bob, 1);
       g.save();
-      g.translate(0, cur.lift * 1.4 + breathe + bounce);
+      g.translate(0, cur.lift * 1.4 + breathe + bounce + (cur.bob || 0));
       g.translate(60, 82);
       g.rotate(cur.tilt * 0.7 + 0.02);
       g.translate(-60, -82);
@@ -428,6 +506,7 @@ window.__ModuleLoader__.load({
         g.beginPath(); g.moveTo(fx - 3, 108); g.lineTo(fx + 3, 108); g.lineTo(fx + 4, 115); g.lineTo(fx, 112); g.lineTo(fx - 4, 115); g.closePath(); g.fill();
         g.strokeStyle = 'rgba(120,80,20,0.45)'; g.lineWidth = 0.8; g.stroke();
       }
+      if ((cur.grip || 0) > 0.02 && (cur.branch || 0) > 0.1) drawToes(g, cur.grip);
 
       g.save();
       g.translate(60, 54);
@@ -856,6 +935,132 @@ window.__ModuleLoader__.load({
       return { x: bx, y: by };
     }
 
+    const PET_BLOCK_SELECTOR = '[data-face-pet],[data-face-pet-entity],[data-face-pet-card],[data-face-pet-bubble],[data-face-pet-prey],[data-face-pet-catch]';
+
+    function isPetUiNode(el) {
+      try { return !!(el && el.closest && el.closest(PET_BLOCK_SELECTOR)); } catch (e) { return false; }
+    }
+
+    // Scans the live DSH layout and returns padded rectangles for everything
+    // that carries visible content: text runs, controls and media.
+    function collectObstacleRects() {
+      const rects = [];
+      const W = window.innerWidth || 1200;
+      const H = window.innerHeight || 800;
+      try {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let n;
+        while ((n = walker.nextNode())) {
+          if (!n.nodeValue || !n.nodeValue.trim()) continue;
+          const p = n.parentElement;
+          if (!p) continue;
+          const tag = p.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TITLE') continue;
+          if (isPetUiNode(p)) continue;
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          const list = range.getClientRects();
+          for (let i = 0; i < list.length; i++) {
+            const r = list[i];
+            if (r.width > 1 && r.height > 1 && r.bottom > 0 && r.top < H && r.right > 0 && r.left < W) {
+              rects.push({ l: r.left - 4, t: r.top - 3, r: r.right + 4, b: r.bottom + 3 });
+            }
+          }
+        }
+        const nodes = document.querySelectorAll('img,svg,canvas,video,button,input,textarea,select,[role="button"],[contenteditable="true"]');
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i];
+          if (isPetUiNode(el)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width > 2 && r.height > 2 && r.bottom > 0 && r.top < H && r.right > 0 && r.left < W) {
+            rects.push({ l: r.left - 4, t: r.top - 3, r: r.right + 4, b: r.bottom + 3 });
+          }
+        }
+      } catch (e) { /* ignore */ }
+      return rects;
+    }
+
+    // Grid-search the window for spots where a whole Hedwig (92x100) fits
+    // without touching any content rectangle; score by clearance to content/edges.
+    function computeBlankSpots() {
+      const W = window.innerWidth || 1200;
+      const H = window.innerHeight || 800;
+      const obs = collectObstacleRects();
+      const spots = [];
+      const stepX = 24, stepY = 22;
+      for (let x = 6; x <= W - PET_W - 6; x += stepX) {
+        for (let y = 6; y <= H - PET_H - 6; y += stepY) {
+          const l = x, t = y, r = x + PET_W, b = y + PET_H;
+          let blocked = false;
+          let minD = 400;
+          for (let i = 0; i < obs.length; i++) {
+            const o = obs[i];
+            if (r > o.l && l < o.r && b > o.t && t < o.b) { blocked = true; break; }
+            const dx = Math.max(o.l - r, l - o.r, 0);
+            const dy = Math.max(o.t - b, t - o.b, 0);
+            const d = Math.sqrt(dx * dx + dy * dy);
+            if (d < minD) minD = d;
+          }
+          if (blocked) continue;
+          const edge = Math.min(l, W - r, t, H - b);
+          spots.push({ x: x, y: y, clearance: Math.round(minD), score: Math.min(200, minD) + Math.min(40, edge) * 0.5 });
+        }
+      }
+      spots.sort(function (a, b) { return b.score - a.score; });
+      return spots;
+    }
+
+    function pickBlankSpot(opts) {
+      opts = opts || {};
+      let spots;
+      try { spots = computeBlankSpots(); } catch (e) { spots = []; }
+      if (!spots.length) return null;
+      const kept = [];
+      for (let i = 0; i < spots.length && kept.length < 16; i++) {
+        const s = spots[i];
+        let far = true;
+        for (let j = 0; j < kept.length; j++) {
+          if (Math.hypot(kept[j].x - s.x, kept[j].y - s.y) < 110) { far = false; break; }
+        }
+        if (far) kept.push(s);
+      }
+      const avoid = opts.avoid;
+      const minDist = opts.minDist || 0;
+      let pool = kept;
+      if (avoid && minDist > 0) {
+        pool = kept.filter(function (s) { return Math.hypot(s.x - avoid.x, s.y - avoid.y) >= minDist; });
+        if (!pool.length) pool = spots.filter(function (s) { return Math.hypot(s.x - avoid.x, s.y - avoid.y) >= minDist; });
+        if (!pool.length) pool = kept;
+      }
+      let total = 0;
+      const weights = [];
+      for (let i = 0; i < pool.length; i++) {
+        const w = Math.max(1, Math.min(240, pool[i].clearance));
+        weights.push(w); total += w;
+      }
+      let roll = Math.random() * total;
+      for (let i = 0; i < pool.length; i++) {
+        roll -= weights[i];
+        if (roll <= 0) return pool[i];
+      }
+      return pool[0];
+    }
+
+    function spotBlocked(p) {
+      try {
+        const obs = collectObstacleRects();
+        const l = p.x, t = p.y, r = p.x + PET_W, b = p.y + PET_H;
+        let area = 0;
+        for (let i = 0; i < obs.length; i++) {
+          const o = obs[i];
+          const w = Math.min(r, o.r) - Math.max(l, o.l);
+          const h = Math.min(b, o.b) - Math.max(t, o.t);
+          if (w > 0 && h > 0) area += w * h;
+        }
+        return area > 900;
+      } catch (e) { return false; }
+    }
+
     function FacePetEntity(props) {
       const canvasRef = useRef(null);
       const [place, setPlace] = useState('down');
@@ -879,6 +1084,8 @@ window.__ModuleLoader__.load({
       const [bubble, setBubble] = useState(null);
       const bubbleTimer = useRef(0);
       const clicksRef = useRef([]);
+      const clickStateRef = useRef({ count: 0, last: 0, timer: 0 });
+      const bobRef = useRef({ t0: 0 });
       const curRef = useRef(null);
       const colRef = useRef([255, 200, 61]);
       const lastT = useRef(0);
@@ -902,6 +1109,13 @@ window.__ModuleLoader__.load({
         for (const key in BASE) cur[key] = cur[key] + (((tgt[key] !== undefined ? tgt[key] : BASE[key]) || 0) - cur[key]) * kk;
         const cTgt = hexRgb(EMO[moodKey].color);
         for (let i = 0; i < 3; i++) colRef.current[i] += (cTgt[i] - colRef.current[i]) * kk;
+        const bb = bobRef.current;
+        if (bb && bb.t0) {
+          const be = (nowMs - bb.t0) / 1000;
+          cur.bob = (be >= 0 && be < 1.4) ? Math.sin(be * 17) * Math.exp(-be * 4.6) * 4.4 : 0;
+        } else {
+          cur.bob = 0;
+        }
         const flight = flightInfoRef.current;
         paintPet(g, W, t, flight, cur, colRef.current, blink, gaze);
       });
@@ -927,11 +1141,15 @@ window.__ModuleLoader__.load({
       useEffect(function () {
         disposedRef.current = false;
         const t1 = setTimeout(function () { showCard(10000); }, 700);
+        let resizeTimer = 0;
         function onResize() {
-          if (flyingRef.current) return;
-          const np = measureDown();
-          if (actionRef.current) return;
-          posRef.current = np; setPos(np);
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(function () {
+            if (disposedRef.current || flyingRef.current || !visibleRef.current || actionRef.current) return;
+            const p = posRef.current;
+            const W = window.innerWidth, H = window.innerHeight;
+            if (p.x + PET_W > W - 4 || p.y + PET_H > H - 4 || spotBlocked(p)) relocateBlocked();
+          }, 380);
         }
         window.addEventListener('resize', onResize);
         function onBus(msg) { if (msg === 'summon') summon(); }
@@ -939,7 +1157,7 @@ window.__ModuleLoader__.load({
         nextWhimRef.current = Date.now() + 6500;
         return function () {
           disposedRef.current = true;
-          clearTimeout(t1); clearTimeout(cardTimer.current); clearTimeout(bubbleTimer.current);
+          clearTimeout(t1); clearTimeout(cardTimer.current); clearTimeout(bubbleTimer.current); clearTimeout(resizeTimer); clearTimeout(clickStateRef.current.timer);
           cancelAction();
           window.removeEventListener('resize', onResize);
           petBus.subs.delete(onBus);
@@ -948,9 +1166,12 @@ window.__ModuleLoader__.load({
 
       // ---- autonomous behaviour scheduler ----
       useEffect(function () {
+        let tickN = 0;
         const id = setInterval(function () {
           if (disposedRef.current) return;
           if (!visibleRef.current || flyingRef.current || actionRef.current) return;
+          tickN += 1;
+          if (tickN % 5 === 0 && spotBlocked(posRef.current)) { relocateBlocked(); return; }
           if (cardRef.current) return;
           if (Date.now() < nextWhimRef.current) return;
           startWhim();
@@ -1050,7 +1271,7 @@ window.__ModuleLoader__.load({
             const landing = u > 0.78 ? Math.min(1, (u - 0.78) / 0.22) : 0;
             flightInfoRef.current = { u: u, phase: u * Math.PI * 2 * beats, glide: glide, landing: landing, dir: dir };
             if (u < 1) requestAnimationFrame(step);
-            else { flightInfoRef.current = null; posRef.current = to; setPos(to); resolve(true); }
+            else { flightInfoRef.current = null; posRef.current = to; setPos(to); bobRef.current = { t0: performance.now() }; resolve(true); }
           }
           requestAnimationFrame(step);
         });
@@ -1083,36 +1304,86 @@ window.__ModuleLoader__.load({
         setTimeout(function () { void flyTo('down'); }, 40);
       }
 
+      async function flyToPoint(to, opts, a) {
+        opts = opts || {};
+        if (flyingRef.current) return false;
+        const from = posRef.current;
+        const dir = to.x < from.x ? -1 : 1;
+        flyingRef.current = true; setFlying(true);
+        const ok = await animateFlight(from, to, opts.dur || FLIGHT_MS, dir, { beats: opts.beats || FLIGHT_BEATS, sound: opts.sound !== false }, a || null);
+        flyingRef.current = false; setFlying(false);
+        if (!ok || disposedRef.current) return false;
+        posRef.current = to; setPos(to);
+        return true;
+      }
+
+      function shoo() {
+        if (flyingRef.current || !visibleRef.current) return;
+        cancelAction();
+        hideCard();
+        const from = posRef.current;
+        const spot = pickBlankSpot({ avoid: from, minDist: 160 });
+        if (!spot) { flashBubble('没地方可去…'); return; }
+        histRef.current.pokedUntil = Date.now() + 1200;
+        void flyToPoint(spot, { reason: 'shoo' });
+      }
+
+      function relocateBlocked() {
+        if (flyingRef.current || !visibleRef.current) return;
+        cancelAction();
+        hideCard();
+        const from = posRef.current;
+        const spot = pickBlankSpot({ avoid: from, minDist: 120 });
+        if (!spot) return;
+        void flyToPoint(spot, { reason: 'layout' });
+      }
+
       function onPetClick(ev) {
         if (ev && ev.preventDefault) ev.preventDefault();
         if (ev && ev.stopPropagation) ev.stopPropagation();
         if (flyingRef.current) return;
-        cancelAction();
         const now = performance.now();
-        const arr = clicksRef.current.filter(function (t) { return now - t < 1500; });
-        arr.push(now);
-        clicksRef.current = arr;
-        if (arr.length >= 3) {
-          clicksRef.current = [];
+        const st = clickStateRef.current;
+        if (now - st.last > 450) st.count = 0;
+        st.last = now;
+        st.count += 1;
+        clearTimeout(st.timer);
+        if (st.count >= 3) {
+          st.count = 0;
+          cancelAction();
           void flyTo('home');
           return;
         }
-        histRef.current.pokedUntil = Date.now() + 1400;
-        moodRef.current = 'happy';
-        showCard(7000);
+        if (st.count === 2) {
+          st.timer = setTimeout(function () {
+            st.count = 0;
+            if (flyingRef.current) return;
+            shoo();
+          }, 430);
+          return;
+        }
+        st.timer = setTimeout(function () {
+          st.count = 0;
+          if (flyingRef.current || !visibleRef.current) return;
+          cancelAction();
+          histRef.current.pokedUntil = Date.now() + 1400;
+          moodRef.current = 'happy';
+          showCard(7000);
+        }, 330);
       }
 
       // ---- Hedwig's autonomous whims ----
       function startWhim() {
         if (actionRef.current || flyingRef.current || !visibleRef.current) return;
+        const nearBottom = posRef.current.y > window.innerHeight - PET_H - 120;
         const table = [
           ['watch', 2.0],
           ['preen', 1.6],
-          ['stroll', 2.2],
-          ['lookout', 1.7],
+          ['lookout', nearBottom ? 1.7 : 2.9],
           ['hunt', 1.7],
           ['nap', 0.7],
         ];
+        if (nearBottom) table.push(['stroll', 2.2]);
         let total = 0;
         for (const it of table) total += it[1];
         let roll = Math.random() * total;
@@ -1169,7 +1440,7 @@ window.__ModuleLoader__.load({
 
       async function whimStroll(a) {
         const from = posRef.current;
-        const baseY = measureDown().y;
+        const baseY = from.y;
         const dir = Math.random() < 0.5 ? -1 : 1;
         const dist = 110 + Math.random() * 150;
         let tx = clampNum(from.x + dir * dist, 12, window.innerWidth - PET_W - 12);
@@ -1187,7 +1458,7 @@ window.__ModuleLoader__.load({
             const hop = Math.abs(Math.sin(u * Math.PI * hops)) * 11;
             posRef.current = { x: x, y: baseY - hop };
             setPos(posRef.current);
-            actionParamsRef.current = { tilt: Math.sin(u * Math.PI * hops * 2) * 0.07, lift: 0, bounce: 0, ruffle: 0 };
+            actionParamsRef.current = { tilt: Math.sin(u * Math.PI * hops * 2) * 0.07, lift: 0, bounce: 0, ruffle: 0, branch: 0, grip: 0 };
             if (u < 1) requestAnimationFrame(step);
             else { posRef.current = to; setPos(to); actionParamsRef.current = null; resolve(); }
           }
@@ -1196,28 +1467,14 @@ window.__ModuleLoader__.load({
       }
 
       async function whimLookout(a) {
-        const start = posRef.current;
-        const W = window.innerWidth, H = window.innerHeight;
-        const spots = [
-          { x: W - PET_W - 34, y: 112 },
-          { x: W - PET_W - 44, y: Math.round(H * 0.34) },
-          { x: Math.round(W * 0.66), y: 96 },
-          { x: Math.round(W * 0.66), y: H - PET_H - 110 },
-        ];
-        const spot = spots[Math.floor(Math.random() * spots.length)];
-        flyingRef.current = true; setFlying(true);
-        const ok1 = await animateFlight(start, spot, FLIGHT_MS, spot.x < start.x ? -1 : 1, {}, a);
-        flyingRef.current = false; setFlying(false);
-        if (!ok1 || a.cancelled) return;
-        await animParams(a, 4600 + Math.random() * 1500, function (u, t) {
+        const from = posRef.current;
+        const spot = pickBlankSpot({ avoid: from, minDist: 150 });
+        if (!spot) return;
+        const ok = await flyToPoint(spot, { dur: FLIGHT_MS }, a);
+        if (!ok || a.cancelled) return;
+        await animParams(a, 4200 + Math.random() * 1500, function (u, t) {
           return { tilt: 0.17 * Math.sin(t * 1.8), browRaise: 0.8, gazeX: 0.5 * Math.sin(t * 0.9) };
         });
-        if (a.cancelled) return;
-        const back = measureDown();
-        flyingRef.current = true; setFlying(true);
-        const ok2 = await animateFlight(spot, back, FLIGHT_MS, 1, {}, a);
-        flyingRef.current = false; setFlying(false);
-        void ok2;
       }
 
       async function whimHunt(a) {
@@ -1237,10 +1494,7 @@ window.__ModuleLoader__.load({
         });
         if (a.cancelled) return;
         const target = { x: clampNum(px - PET_W / 2, 8, W - PET_W - 8), y: clampNum(py - PET_H / 2, 8, H - PET_H - 8) };
-        const dir = target.x < from.x ? -1 : 1;
-        flyingRef.current = true; setFlying(true);
-        const ok = await animateFlight(from, target, 900, dir, { beats: 4 }, a);
-        flyingRef.current = false; setFlying(false);
+        const ok = await flyToPoint(target, { dur: 900, beats: 4 }, a);
         if (!ok || a.cancelled) return;
         setPrey(null);
         setCatchFx({ x: px, y: py });
@@ -1249,10 +1503,7 @@ window.__ModuleLoader__.load({
         });
         setCatchFx(null);
         if (a.cancelled) return;
-        const back = measureDown();
-        flyingRef.current = true; setFlying(true);
-        await animateFlight(posRef.current, back, 1700, 1, { beats: 4 }, a);
-        flyingRef.current = false; setFlying(false);
+        await flyToPoint(from, { dur: 1700, beats: 4 }, a);
       }
 
       const scale = flying ? 0.9 : 1;
@@ -1299,7 +1550,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { fontWeight: 700, color: '#7a5512' } }, balLine),
         lines.map(function (line, i) { return h('div', { key: i }, line); }),
         h('div', { style: { marginTop: '6px', paddingTop: '5px', borderTop: '1px dashed rgba(150,110,40,0.35)', fontSize: '11px', opacity: 0.72 } },
-          '点我 = 看这份用量 · 连点三下我飞回头像边（想叫我回来：连点三下左上角头像）')
+          '单击 = 看这份用量 · 双击 = 赶我去别处 · 三连点 = 回家（连点三下左上角头像召唤）')
       ) : null;
 
       const style = {
@@ -1344,13 +1595,14 @@ window.__ModuleLoader__.load({
           'data-face-pet-entity': '1',
           style: style,
           onClick: onPetClick,
-          title: '海德薇：点我看用量 · 连点三下回家；连点三下头像召唤',
+          title: '海德薇：单击看用量 · 双击赶去别处 · 三连点回家；连点三下左上角头像召唤',
         }, h('canvas', {
           ref: canvasRef,
           width: PET_W * 2, height: PET_W * 2,
           style: { width: PET_W + 'px', height: PET_W + 'px', display: 'block' },
         })),
         bubble ? (createPortal ? createPortal(h('div', {
+          'data-face-pet-bubble': '1',
           style: {
             position: 'fixed', left: (pos.x - 40) + 'px', top: (pos.y - 30) + 'px', zIndex: 99999,
             pointerEvents: 'none', background: 'rgba(16,12,38,0.92)', color: '#ffe9a8',
