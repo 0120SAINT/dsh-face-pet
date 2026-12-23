@@ -5,8 +5,8 @@
     "zh": "海德薇 · 魔法宠物"
   },
   "description": {
-    "en": "A Harry Potter-style magical pet for DeepSeek Harness: a top-left avatar medallion plus a live snowy owl that wanders, hunts and naps on the UI.",
-    "zh": "DeepSeek Harness 的魔法宠物：左上角纹章头像，加一只在界面上溜达、抓光点、打盹的雪鸮海德薇。"
+    "en": "A Harry Potter-style magical pet for DeepSeek Harness: a top-left avatar medallion plus a live snowy owl that wanders, hunts, naps and looks after your usage — with a local cost estimate.",
+    "zh": "DeepSeek Harness 的魔法宠物：左上角纹章头像，加一只在界面上溜达、抓光点、打盹的雪鸮海德薇；单击看用量与花费估算，双击赶她去别处空白落脚点，三连点回家。"
   },
   "plugins": [
     {
@@ -16,8 +16,8 @@
         "zh": "海德薇 · 魔法宠物"
       },
       "description": {
-        "en": "Top-left avatar medallion + a live snowy owl on the UI with autonomous behaviours (watch / preen / stroll / lookout / hunt / nap), 9 mood expressions driven by session tokens, and a usage & balance card.",
-        "zh": "左上角魔法纹章头像 + 界面上的雪鸮电子宠物：歪头张望/理毛/溜达/飞上去看你/抓光点/打盹；9 种表情随会话 token 与上下文切换；点开显示余额与会话用量。"
+        "en": "Top-left avatar medallion + a live snowy owl on the UI: watch / preen / stroll / lookout / hunt / nap, 9 mood expressions, a click state machine (single = usage & cost card, double = shoo to another blank spot, triple = fly home; triple-click the avatar to summon), a branch that grows under her claws, and a local cost estimate for the current session (DeepSeek official list prices, peak/off-peak, cache savings).",
+        "zh": "左上角魔法纹章头像 + 界面上的雪鸮电子宠物：歪头张望/理毛/溜达/飞上去看你/抓光点/打盹，9 种表情随会话 token 与上下文切换，落枝前先长出树枝、金爪探前抓握；单击看用量与花费估算，双击赶去另一处空白落脚点，三连点回家（连点三下头像召回/召唤）；花费按官方价目在本机估算（含峰谷价与缓存命中节省）。"
       },
       "author": "0120SAINT",
       "homepage": "https://github.com/0120SAINT/dsh-face-pet#readme",
@@ -26,12 +26,12 @@
       },
       "versions": [
         {
-          "version": "2.1.0",
-          "publishTimestamp": 1798033715,
+          "version": "2.2.0",
+          "publishTimestamp": 1798040628,
           "source": {
             "type": "git",
             "url": "https://github.com/0120SAINT/dsh-face-pet",
-            "commit": "18deea311620494927bc0673111cc6247d102b87"
+            "commit": "bff618dc972b101acbb0d44de3a9fad7737d7d65"
           }
         },
         {
